@@ -460,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_seed:
         try:  # 요일마다 후보 2개 (2026-11-27) — 모자란 유형만 바로 조사, 실패해도 있는 후보로 진행
             added = refill(WEEK_MIN)
-        except llm.LLMError as e:
+        except Exception as e:  # 보충은 덤 — 어떤 실패든 주간 선정은 있는 후보로 (2026-11-29)
             log.warning("주제 은행 보충 실패 — 있는 후보로 진행: %s", e)
     data = from_seed(args.week, max(args.from_seed, args.count)) if args.from_seed else None
     if data is None:

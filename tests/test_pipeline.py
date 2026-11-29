@@ -5092,3 +5092,12 @@ def test_topic_message_groups_candidates_by_weekday(env):
     assert "(예: 1,3,5,7)" in msg
     one = topics_mod.telegram_message("2026-W50", [t for t in topics if topics_mod.group_of(t) != "skincare"] + topics[-1:])
     assert "7번 (후보 1개)" in one
+
+
+def test_weekly_topics_survive_bank_refill_crash(env, monkeypatch):
+    def boom(_):
+        raise KeyError("topics")                                                 # LLMError 가 아닌 실패도
+    monkeypatch.setattr(topics_mod, "refill", boom)
+    monkeypatch.setattr(topics_mod.trends, "ensure_fresh", lambda: None)
+    assert topics_mod.main(["--week", "2026-W50", "--from-seed", "6"]) == 0
+    assert common.load_json(topics_mod.content_dir("topics") / "2026-W50.json")["topics"]
