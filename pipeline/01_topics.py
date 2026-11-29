@@ -475,8 +475,8 @@ def pending_path():
 def refill_problem(e: Exception) -> tuple[str, str]:
     """보충 실패 원인 → (종류, 운영자에게 보낼 설명·할 일)."""
     if isinstance(e, llm.ClaudeAuthExpired):
-        return "auth", ("🔑 Claude 로그인 만료 — PC 터미널에서 `claude setup-token` → 받은 토큰을 Hermes .env 의 "
-                        "CLAUDE_CODE_OAUTH_TOKEN 에 (또는 `claude` 실행 후 /login). 로그인되면 30분 안에 다시 채워 보냅니다.")
+        return "auth", ("🔑 Claude 로그인 만료 — PC 터미널에서 `claude setup-token` → 받은 토큰을 저장소 .env 의 "
+                        "CLAUDE_CODE_OAUTH_TOKEN 에, CLAUDE_TOKEN_EXPIRES 는 1년 뒤 날짜로 (또는 `claude` 실행 후 /login). 로그인되면 30분 안에 다시 채워 보냅니다.")
     if isinstance(e, llm.RateLimited):
         return "limit", f"⏳ 사용량 한도·시간 초과 ({str(e)[:120]}) — 30분마다 다시 시도해 채워지면 보냅니다."
     if isinstance(e, llm.LLMError) and re.search(r"환경변수|찾을 수 없|stage '|provider|모델을 쓸 수 없", str(e)):
