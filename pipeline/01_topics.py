@@ -16,7 +16,7 @@ import importlib
 import json
 import re
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from pipeline import demand, llm, trends
 from pipeline.common import (
@@ -49,6 +49,9 @@ EVENT_LEAD_DAYS = 30            # 행사 주제는 시작 30일 전부터 (여�
 EVENT_MIN_LEFT = 3              # 끝나기 3일 전 주까지만
 EVENT_BONUS = 0.2               # 기간 한정 행사는 지금 아니면 못 쓴다 — 조금 앞으로
 WEEK_MIN = 2                   # 주간 선정 직전: 유형마다 후보 2개가 안 되면 그 유형만 바로 조사
+# 보충이 실패하면 후보를 보내지 않고 보류 → 워커가 다시 시도해 채워지면 보낸다 (2026-11-29 운영자 결정).
+RETRY_MIN = {"limit": 30, "auth": 30, "llm": 30, "setup": 120, "bug": 120}
+SEND_ANYWAY_DAYS, SEND_ANYWAY_HOUR = 3, 9  # 게시 주 월요일 3일 전(금) 09시까지 못 고치면 있는 후보로 (주말 검수 일정)
 
 
 def recent_titles() -> list[str]:
@@ -152,7 +155,7 @@ def check_bank() -> list[str]:
             data, _ = llm.generate_json("topic_check", text)
         except llm.LLMError as e:
             log.warning("주제 교차 검증 중단 — 남은 %d건은 다음 실행 때: %s", len(todo) - i, e)
-            break
+            raise  # 검증한 묶음은 저장됨 — 원인을 숨기지 않고 알린다 (주간 선정은 보류·재시도, 2026-11-29)
         verdicts = {str(v.get("id")): v for v in (data.get("topics", []) if isinstance(data, dict) else data) if isinstance(v, dict)}
         for t in chunk:
             v = verdicts.get(t["id"])
@@ -446,43 +449,104 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--count", type=int, default=load_yaml("channels.yaml").get("topics_per_week", 6))
     parser.add_argument("--from-seed", type=int, metavar="N", help="조사해 둔 주제(seed + 주제 은행) N개 사용")
     parser.add_argument("--refill", action="store_true", help=f"주제 은행 채우기 — 유형마다 안 쓴 주제 {BANK_TARGET}개 (월 1회)")
+    parser.add_argument("--retry", action="store_true", help="보충 실패로 보류된 주간 후보를 지금 다시 (원인을 고친 뒤)")
     args = parser.parse_args(argv)
     if args.refill:
         print(bank_message(refill(BANK_TARGET)))
+        return 0
+    if args.retry:
+        had = pending_path().exists()
+        msg = retry_message(force=True)
+        print(msg or (f"아직 실패 — {load_json(pending_path())['note']}" if had and pending_path().exists() else "보류된 주간 주제 후보 없음"))
         return 0
     if args.next_week:
         today = date.today()
         args.week = iso_week(today + timedelta(days=7 - today.weekday()))  # 다음 월요일의 주
 
+    msg = weekly(args.week, args.count, args.from_seed, args.next_week)
+    print(msg)
+    return 0
+
+
+def pending_path():
+    return content_dir("topics") / "bank" / "weekly_pending.json"
+
+
+def refill_problem(e: Exception) -> tuple[str, str]:
+    """보충 실패 원인 → (종류, 운영자에게 보낼 설명·할 일)."""
+    if isinstance(e, llm.ClaudeAuthExpired):
+        return "auth", ("🔑 Claude 로그인 만료 — PC 터미널에서 `claude setup-token` → 받은 토큰을 Hermes .env 의 "
+                        "CLAUDE_CODE_OAUTH_TOKEN 에 (또는 `claude` 실행 후 /login). 로그인되면 30분 안에 다시 채워 보냅니다.")
+    if isinstance(e, llm.RateLimited):
+        return "limit", f"⏳ 사용량 한도·시간 초과 ({str(e)[:120]}) — 30분마다 다시 시도해 채워지면 보냅니다."
+    if isinstance(e, llm.LLMError) and re.search(r"환경변수|찾을 수 없|stage '|provider|모델을 쓸 수 없", str(e)):
+        return "setup", f"⚙️ 설정 필요: {str(e)[:200]}\n고치면 2시간 안에 다시 채워 보냅니다 (바로 다시: PC 에서 `python -m pipeline.01_topics --retry`)."
+    if isinstance(e, llm.LLMError):
+        return "llm", f"⏳ 모델 응답 오류 ({str(e)[:120]}) — 30분 뒤 다시 시도합니다."
+    return "bug", (f"🐞 코드 오류 ({type(e).__name__}: {str(e)[:150]}) — 개발 세션(Claude Code)에서 고쳐야 합니다. "
+                   "고칠 때까지 2시간마다 다시 시도합니다.")
+
+
+def weekly(week: str, count: int, seed: int | None, next_week_flag: bool = False, final: bool = False) -> str:
+    """주간 주제 후보 메시지. 은행 보충이 실패하면 저장·발송하지 않고 보류(pending)하고 원인·할 일만 알린다 —
+    워커(retry_message)가 다시 시도해 채워지면 그때 보낸다. 마감(final)이 지나면 있는 후보로 보내고 원인을 같이 적는다."""
+    problem = ""
+    if seed:
+        try:  # 요일마다 후보 2개 (2026-11-27) — 모자란 유형만 바로 조사
+            refill(WEEK_MIN)
+        except Exception as e:  # noqa: BLE001 — 어떤 실패든 원인을 알리고 보류
+            log.exception("주제 은행 보충 실패")
+            kind, note = refill_problem(e)
+            if not final:
+                old = load_json(pending_path()) if pending_path().exists() else {}
+                now = datetime.now()
+                save_json(pending_path(), {"week": week, "count": count, "from_seed": seed, "next_week": next_week_flag,
+                                           "kind": kind, "note": note, "since": old.get("since") or now_iso(),
+                                           "next_try": (now + timedelta(minutes=RETRY_MIN[kind])).isoformat(timespec="minutes")})
+                if old.get("kind") == kind:
+                    return ""  # 같은 원인은 처음 한 번만 알린다
+                return (f"🗂 {week} 주제 후보를 아직 보내지 않았습니다 — 요일마다 후보 2개를 채우는 주제 은행 보충이 실패했습니다.\n{note}\n"
+                        f"마감({deadline(week):%m/%d %H시})까지 못 고치면 있는 후보로 보냅니다.")
+            problem = f"\n\n⚠️ 주제 은행 보충은 끝내 실패해 있는 후보로 보냈습니다 (일부 요일은 후보 1개일 수 있음): {note}"
+    pending_path().unlink(missing_ok=True)
+
     scan = trends.ensure_fresh()  # 관광지 트렌드 주 1회 스캔 (실패해도 계속)
     # 크론은 --from-seed 6 을 넘긴다 — 칸이 늘면(2026-11-26 화요일 칸) channels.yaml topics_per_week 가 더 크므로 큰 쪽
-    added = []
-    if args.from_seed:
-        try:  # 요일마다 후보 2개 (2026-11-27) — 모자란 유형만 바로 조사, 실패해도 있는 후보로 진행
-            added = refill(WEEK_MIN)
-        except llm.LLMError as e:
-            log.warning("주제 은행 보충 실패 — 있는 후보로 진행: %s", e)
-    data = from_seed(args.week, max(args.from_seed, args.count)) if args.from_seed else None
+    data = from_seed(week, max(seed, count)) if seed else None
     if data is None:
-        if args.from_seed:
+        if seed:
             log.info("초기 주제 목록을 모두 써서 Gemini 조사로 전환")
-        data = build(args.week, args.count)
+        data = build(week, count)
     data["topics"] = by_day(data["topics"])  # 요일별 묶음 = 텔레그램 번호 순서
-    path = content_dir("topics") / f"{args.week}.json"
+    path = content_dir("topics") / f"{week}.json"
     save_json(path, data)
     log.info("주제 %d건 저장: %s", len(data["topics"]), path)
-    print(telegram_message(args.week, data["topics"]))
-    if args.next_week:
-        print("\n" + schedule_hint())
+    out = [telegram_message(week, data["topics"])]
+    if next_week_flag:
+        out.append("\n" + schedule_hint())
     if scan and (scan["attractions"] or scan["emerging"] or scan.get("food")):
         hot = sorted(scan["attractions"].items(), key=lambda x: -x[1]["trend"])[:3]
         names = load_yaml("attractions.yaml").get("attractions") or {}
         line = ", ".join(f"{names.get(a, {}).get('name', a)} {t['trend']}" for a, t in hot)
         new = ", ".join(e["name"] for e in scan["emerging"][:3])
         food = ", ".join(f["name"] for f in scan.get("food", [])[:3])
-        print(f"🔥 관광지 트렌드: {line or '-'}" + (f" / 신규: {new}" if new else "") + (f" / 🍜 {food}" if food else ""))
-    return 0
+        out.append(f"🔥 관광지 트렌드: {line or '-'}" + (f" / 신규: {new}" if new else "") + (f" / 🍜 {food}" if food else ""))
+    return "\n".join(out) + problem
 
+
+def deadline(week: str) -> datetime:
+    monday, _ = week_range(week)
+    return datetime.combine(monday - timedelta(days=SEND_ANYWAY_DAYS), datetime.min.time()).replace(hour=SEND_ANYWAY_HOUR)
+
+
+def retry_message(force: bool = False, now: datetime | None = None) -> str:
+    """워커가 매 실행 부른다: 보류된 주간 후보가 있고 다시 시도할 때가 됐으면 다시 채워 보낸다 (마감 뒤엔 있는 후보로)."""
+    if not pending_path().exists():
+        return ""
+    p, now = load_json(pending_path()), now or datetime.now()
+    if not force and now < datetime.fromisoformat(p["next_try"]):
+        return ""
+    return weekly(p["week"], p["count"], p["from_seed"], p.get("next_week", False), final=now >= deadline(p["week"]))
 
 if __name__ == "__main__":
     run_cli("01_topics", main)
