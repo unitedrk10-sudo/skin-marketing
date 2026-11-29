@@ -334,6 +334,13 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
         failures.append(f"자동 승인 실패: {e}")
         log.exception("자동 승인 실패")
 
+    try:  # 주제 은행 보충 실패로 보류된 주간 후보 — 때가 되면 다시 채워 보낸다 (2026-11-29)
+        if topic_retry := importlib.import_module("pipeline.01_topics").retry_message():
+            notices.append(topic_retry)
+    except Exception as e:  # noqa: BLE001
+        failures.append(f"주간 주제 재시도 실패: {e}")
+        log.exception("주간 주제 재시도 실패")
+
     message = ""
     if changed:
         # 초안마다 메시지를 따로 보내고, 크론 출력(마지막에 도착)은 번호·답장 예시만 담은 요약으로.

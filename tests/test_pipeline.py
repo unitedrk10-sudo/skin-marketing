@@ -5094,10 +5094,30 @@ def test_topic_message_groups_candidates_by_weekday(env):
     assert "7번 (후보 1개)" in one
 
 
-def test_weekly_topics_survive_bank_refill_crash(env, monkeypatch):
-    def boom(_):
-        raise KeyError("topics")                                                 # LLMError 가 아닌 실패도
-    monkeypatch.setattr(topics_mod, "refill", boom)
+
+def test_weekly_topics_held_on_refill_failure_then_retried(env, monkeypatch):
+    from datetime import datetime
+    calls = []
+    def broken(_):
+        calls.append(1)
+        raise llm.ClaudeAuthExpired("not logged in")
+    monkeypatch.setattr(topics_mod, "refill", broken)
     monkeypatch.setattr(topics_mod.trends, "ensure_fresh", lambda: None)
-    assert topics_mod.main(["--week", "2026-W50", "--from-seed", "6"]) == 0
-    assert common.load_json(topics_mod.content_dir("topics") / "2026-W50.json")["topics"]
+    week_file = topics_mod.content_dir("topics") / "2026-W50.json"
+    msg = topics_mod.weekly("2026-W50", 6, 6)
+    assert "아직 보내지 않았습니다" in msg and "claude setup-token" in msg and not week_file.exists()  # 보류 + 할 일 알림
+    thu = datetime(2026, 12, 3, 12, 0)
+    assert topics_mod.retry_message() == "" and len(calls) == 1                  # 다음 시도 시각(30분 뒤) 전
+    assert topics_mod.retry_message(force=True, now=thu) == "" and len(calls) == 2  # 같은 원인 → 다시 알리지 않음
+    monkeypatch.setattr(topics_mod, "refill", lambda _: (_ for _ in ()).throw(KeyError("topics")))
+    assert "코드 오류" in topics_mod.retry_message(force=True, now=thu)          # 원인이 바뀌면 다시 알림
+    monkeypatch.setattr(topics_mod, "refill", lambda _: [])                      # 원인 해결
+    assert "주제 후보" in topics_mod.retry_message(force=True, now=thu) and week_file.exists()
+    assert not topics_mod.pending_path().exists() and topics_mod.retry_message(force=True) == ""
+    # 마감(금 09시)까지 못 고치면 있는 후보로 + 원인
+    week_file.unlink()
+    monkeypatch.setattr(topics_mod, "refill", broken)
+    topics_mod.weekly("2026-W50", 6, 6)
+    late = topics_mod.retry_message(force=True, now=datetime(2026, 12, 4, 9, 0))
+    assert week_file.exists() and "끝내 실패" in late and not topics_mod.pending_path().exists()
+    assert "끝내 실패" not in topics_mod.weekly("2026-W51", 6, None)             # 은행을 안 쓰는 실행은 보충 없음
