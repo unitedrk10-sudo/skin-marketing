@@ -5121,3 +5121,19 @@ def test_weekly_topics_held_on_refill_failure_then_retried(env, monkeypatch):
     late = topics_mod.retry_message(force=True, now=datetime(2026, 12, 4, 9, 0))
     assert week_file.exists() and "끝내 실패" in late and not topics_mod.pending_path().exists()
     assert "끝내 실패" not in topics_mod.weekly("2026-W51", 6, None)             # 은행을 안 쓰는 실행은 보충 없음
+
+
+def test_claude_token_expiry_notice_once_per_step(env, monkeypatch):
+    from datetime import date
+    w = importlib.import_module("pipeline.worker")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2027-11-26")
+    assert w.token_expiry_notice(date(2027, 10, 1)) == ""                        # 30일 넘게 남음
+    assert "26일 남았습니다" in w.token_expiry_notice(date(2027, 10, 31))
+    assert w.token_expiry_notice(date(2027, 11, 1)) == ""                        # 같은 단계는 한 번만
+    assert "5일" in w.token_expiry_notice(date(2027, 11, 21))
+    assert "이미 지났" in w.token_expiry_notice(date(2027, 11, 27))
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2028-11-26")                     # 새 토큰 → 처음부터
+    assert w.token_expiry_notice(date(2027, 11, 28)) == ""
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "26/11/2027")
+    assert w.token_expiry_notice(date(2027, 11, 25)) == ""                       # 형식 오류는 로그만

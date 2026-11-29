@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO
 
@@ -242,8 +242,34 @@ def mark_auth_down(err: Exception) -> str | None:
     now = datetime.now(timezone.utc).isoformat()
     save_json(f, {"since": now, "checked_at": now, "error": str(err)[:200]})
     return ("🔑 Claude 로그인이 만료돼 글쓰기(초안·SNS 글·숏폼 대본)를 멈췄습니다. 블로그 게시·오늘의 SNS 글 보내기는 계속됩니다.\n"
-            "PC 에서 다시 로그인하면 30분 안에 자동으로 이어서 합니다 (방법: 터미널에서 `claude setup-token` → 받은 토큰을 Hermes .env 의 "
-            "CLAUDE_CODE_OAUTH_TOKEN 에, 또는 `claude` 실행 후 /login).")
+            "PC 에서 다시 로그인하면 30분 안에 자동으로 이어서 합니다 (방법: 터미널에서 `claude setup-token` → 받은 토큰을 저장소 .env 의 "
+            "CLAUDE_CODE_OAUTH_TOKEN 에 + CLAUDE_TOKEN_EXPIRES 를 1년 뒤 날짜로, 또는 `claude` 실행 후 /login).")
+
+
+TOKEN_WARN_DAYS = (1, 7, 30)  # claude setup-token 토큰(1년) 만료 30·7·1일 전에 한 번씩 (2026-11-29)
+
+
+def token_expiry_notice(today: date | None = None) -> str:
+    """.env CLAUDE_TOKEN_EXPIRES(YYYY-MM-DD) 기준 만료 알림 — 단계마다 한 번만 (날짜를 바꾸면 처음부터)."""
+    raw = os.environ.get("CLAUDE_TOKEN_EXPIRES", "").strip()
+    if not raw or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return ""
+    try:
+        left = (date.fromisoformat(raw) - (today or date.today())).days
+    except ValueError:
+        log.warning("CLAUDE_TOKEN_EXPIRES 형식이 YYYY-MM-DD 가 아님: %s", raw[:20])
+        return ""
+    step = next((d for d in TOKEN_WARN_DAYS if left <= d), None)
+    f = content_dir() / "worker" / "token_expiry.json"
+    sent = load_json(f) if f.exists() else {}
+    steps = sent.get("steps", []) if sent.get("expires") == raw else []
+    if step is None or step in steps:
+        return ""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    save_json(f, {"expires": raw, "steps": steps + [step]})
+    when = "이미 지났습니다" if left < 0 else "오늘입니다" if left == 0 else f"{left}일 남았습니다"
+    return (f"🔑 Claude 토큰 만료일 {raw} — {when}. PC 터미널에서 `claude setup-token` 으로 새 토큰을 받아 저장소 .env 의 "
+            "CLAUDE_CODE_OAUTH_TOKEN 을 바꾸고 CLAUDE_TOKEN_EXPIRES 를 1년 뒤 날짜로 고쳐 주세요.")
 
 
 def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
@@ -264,6 +290,8 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
     if recovered.exists():
         recovered.unlink()
         notices.append("✅ Claude 로그인 복구 — 멈췄던 글쓰기를 이어서 합니다.")
+    if token_note := token_expiry_notice():
+        notices.append(token_note)
     pending = [] if auth_down else sorted(requests_dir().glob("*.json"))
     if pending and importlib.import_module("pipeline.social").active():  # 초안 작성은 수십 분 걸린다 — 오늘의 SNS 글은 기다리게 하지 않고 먼저 보낸다 (2026-10-29)
         try:
