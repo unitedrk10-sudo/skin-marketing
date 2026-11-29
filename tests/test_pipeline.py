@@ -5132,6 +5132,8 @@ def test_claude_token_expiry_notice_once_per_step(env, monkeypatch):
     assert "5일 남았습니다" in w.token_expiry_notice(date(2027, 11, 21))
     assert w.token_expiry_notice(date(2027, 11, 22)) == ""                       # 같은 단계는 한 번만
     assert "1일" in w.token_expiry_notice(date(2027, 11, 25))
+    assert w.token_expiry_notice(date(2027, 11, 27)) == ""                       # 하루 전에 알렸으면 지난 뒤엔 조용 (실패 시 로그인 만료 알림이 따로)
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2027-11-20")                     # 알림 없이 지나간 날짜 → 한 번은 알림
     assert "이미 지났" in w.token_expiry_notice(date(2027, 11, 27))
     monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2028-11-26")                     # 새 토큰 → 처음부터
     assert w.token_expiry_notice(date(2027, 11, 28)) == ""
