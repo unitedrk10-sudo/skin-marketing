@@ -246,7 +246,7 @@ def mark_auth_down(err: Exception) -> str | None:
             "CLAUDE_CODE_OAUTH_TOKEN 에 + CLAUDE_TOKEN_EXPIRES 를 1년 뒤 날짜로, 또는 `claude` 실행 후 /login).")
 
 
-TOKEN_WARN_DAYS = (1, 7, 30)  # claude setup-token 토큰(1년) 만료 30·7·1일 전에 한 번씩 (2026-11-29)
+TOKEN_WARN_DAYS = (1, 7)  # claude setup-token 토큰(1년) 만료 7·1일 전에 한 번씩 (2026-11-29)
 
 
 def token_expiry_notice(today: date | None = None) -> str:

@@ -5128,10 +5128,10 @@ def test_claude_token_expiry_notice_once_per_step(env, monkeypatch):
     w = importlib.import_module("pipeline.worker")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
     monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2027-11-26")
-    assert w.token_expiry_notice(date(2027, 10, 1)) == ""                        # 30일 넘게 남음
-    assert "26일 남았습니다" in w.token_expiry_notice(date(2027, 10, 31))
-    assert w.token_expiry_notice(date(2027, 11, 1)) == ""                        # 같은 단계는 한 번만
-    assert "5일" in w.token_expiry_notice(date(2027, 11, 21))
+    assert w.token_expiry_notice(date(2027, 10, 31)) == ""                       # 한 달 전은 알리지 않음 (7·1일 전만)
+    assert "5일 남았습니다" in w.token_expiry_notice(date(2027, 11, 21))
+    assert w.token_expiry_notice(date(2027, 11, 22)) == ""                       # 같은 단계는 한 번만
+    assert "1일" in w.token_expiry_notice(date(2027, 11, 25))
     assert "이미 지났" in w.token_expiry_notice(date(2027, 11, 27))
     monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2028-11-26")                     # 새 토큰 → 처음부터
     assert w.token_expiry_notice(date(2027, 11, 28)) == ""
