@@ -396,3 +396,20 @@ def test_registry_crawl_resumes_after_connection_loss(cdir):
     data = cc.refresh_registry()
     assert asked == [cc.FACILITATORS + "?curPage=2"]                                 # 받은 쪽은 다시 받지 않는다
     assert len(data["hospitals"]) == 2 and data["facilitator_count"] == 2 and not cc.pages_dir().exists()
+
+
+def test_hira_pages_small_and_retried(cdir, monkeypatch):
+    monkeypatch.setenv("DATA_GO_KR_KEY", "k")
+    calls = []
+
+    def fake_get(params):
+        calls.append(params)
+        if len(calls) == 1:
+            raise clinics.ClinicDataError("timed out")
+        item = {"yadmNm": f"의원{params['pageNo']}{params['dgsbjtCd']}", "addr": "서울", "clCdNm": "의원", "telno": "", "hospUrl": ""}
+        return {"totalCount": 150, "items": {"item": [item]}}
+
+    monkeypatch.setattr(clinics, "_get", fake_get)
+    rows = cc.refresh_hira()
+    assert calls[0]["numOfRows"] == cc.HIRA_ROWS == 100
+    assert len(rows) == 4 and len(calls) == 5                                    # 과목마다 2쪽 + 처음 실패 한 번 다시

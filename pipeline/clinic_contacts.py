@@ -419,6 +419,21 @@ def refresh_registry() -> dict:
     return data
 
 
+HIRA_ROWS = 100  # 느린 회선에서 500건 응답이 30초 제한을 넘었다 (2026-11-30) — 작게 나눠 받는다
+
+
+def _hira_page(params: dict) -> dict:
+    """심평원 한 쪽 — 시간 초과는 기다렸다 다시 (세 번)."""
+    for wait in (10, 30, 0):
+        try:
+            return clinics._get(params)
+        except clinics.ClinicDataError:
+            if not wait:
+                raise
+            _sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def refresh_hira() -> dict:
     """심평원 전국 피부과·성형외과 진료 기관 (매칭·진료과목용)."""
     if not clinics.configured():
@@ -427,7 +442,7 @@ def refresh_hira() -> dict:
     for code in SUBJECTS:
         page = 1
         while True:
-            body = clinics._get({"pageNo": page, "numOfRows": 500, "dgsbjtCd": code})
+            body = _hira_page({"pageNo": page, "numOfRows": HIRA_ROWS, "dgsbjtCd": code})
             items = body.get("items") if isinstance(body.get("items"), dict) else {}
             batch = items.get("item") or []
             for r in [batch] if isinstance(batch, dict) else batch:
@@ -438,7 +453,7 @@ def refresh_hira() -> dict:
                     "subjects": []})
                 if code not in row["subjects"]:
                     row["subjects"].append(code)
-            if page * 500 >= int(body.get("totalCount") or 0) or not batch:
+            if page * HIRA_ROWS >= int(body.get("totalCount") or 0) or not batch:
                 break
             page += 1
     old = load_json(hira_file()).get("rows", {}) if hira_file().exists() else {}
