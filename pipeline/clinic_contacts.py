@@ -26,6 +26,7 @@ import http.client
 import math
 import random
 import re
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -348,24 +349,46 @@ def parse_registry(page: str) -> list[dict]:
 
 def _get_retry(url: str) -> str:
     status = 0
-    for attempt in range(3):
+    for wait in (10, 30, 60, 0):  # 느린 회선 — 끊겨도 기다렸다 다시
         status, _, page = _fetch(url)
         if status == 200 and page:
             return page
-        _sleep(5 * (attempt + 1))
-    raise ContactError(f"등록 목록을 읽지 못했습니다: {url} (상태 {status})")
+        _sleep(wait)
+    raise ContactError(f"등록 목록을 읽지 못했습니다: {url} (상태 {status}) — 다시 실행하면 받은 쪽 다음부터 이어서 받습니다")
 
 
-def crawl(url: str) -> tuple[list[dict], str]:
-    """목록 전체 (?curPage=N, 쪽마다 6곳). 1초에 1쪽."""
-    page = _get_retry(url)
-    last = re.search(r'curPage=(\d+)" title="Last"', page)
-    as_of = re.search(r"Updated as of\s*([^<]+?)\.?\s*<", page)
-    rows = parse_registry(page)
-    for n in range(2, int(last[1]) + 1 if last else 2):
-        _sleep(DELAY)
-        rows += parse_registry(_get_retry(f"{url}?curPage={n}"))
-    return list({r["no"]: r for r in rows}.values()), (as_of[1].strip() if as_of else "")
+def pages_dir() -> Path:
+    return data_dir() / "pages"
+
+
+def crawl(url: str, keep=None) -> tuple[list, str]:
+    """목록 전체 (?curPage=N, 쪽마다 6곳, 1초에 1쪽). 받은 쪽은 바로 pages/ 에 저장해 회선이 끊겨도 다시 돌리면
+    이어서 받는다 (이틀 지난 쪽은 다시 받음). keep: 쪽마다 저장할 형태 (유치업자는 해시만 — 개인 번호·이메일을 남기지 않는다)."""
+    cache = pages_dir() / url.rstrip("/").rsplit("/", 1)[-1]
+    keep = keep or (lambda rows: rows)
+
+    def get(n: int) -> dict:
+        f = cache / f"{n}.json"
+        if f.exists() and (time.time() - f.stat().st_mtime) < 2 * 86400:
+            return load_json(f)
+        page = _get_retry(url if n == 1 else f"{url}?curPage={n}")
+        last = re.search(r'curPage=(\d+)" title="Last"', page)
+        as_of = re.search(r"Updated as of\s*([^<]+?)\.?\s*<", page)
+        item = {"last": int(last[1]) if last else 1, "as_of": as_of[1].strip() if as_of else "", "rows": keep(parse_registry(page))}
+        save_json(f, item)
+        return item
+
+    first = get(1)
+    items = [first["rows"]]
+    for n in range(2, first["last"] + 1):
+        if not (cache / f"{n}.json").exists():
+            _sleep(DELAY)
+        items.append(get(n)["rows"])
+    return items, first["as_of"]
+
+
+def _facilitator_page(rows: list[dict]) -> dict:
+    return {"nos": [r["no"] for r in rows], "hashes": facilitator_hashes(rows)}
 
 
 def _guard(what: str, new: int, old: int) -> None:
@@ -382,14 +405,17 @@ def facilitator_hashes(rows: list[dict]) -> list[str]:
 
 
 def refresh_registry() -> dict:
-    hospitals, as_of = crawl(REGISTRY)
-    facilitators, _ = crawl(FACILITATORS)
+    pages, as_of = crawl(REGISTRY)
+    hospitals = list({r["no"]: r for rows in pages for r in rows}.values())
+    fpages, _ = crawl(FACILITATORS, _facilitator_page)
+    facilitators = {no for p in fpages for no in p["nos"]}
     old = load_json(registry_file()) if registry_file().exists() else {}
     _guard("등록 병원", len(hospitals), len(old.get("hospitals", [])))
     _guard("등록 유치업자", len(facilitators), old.get("facilitator_count", 0))
     data = {"fetched_at": now_iso(), "as_of": as_of, "hospitals": hospitals, "facilitator_count": len(facilitators),
-            "facilitators": facilitator_hashes(facilitators)}
+            "facilitators": sorted({h for p in fpages for h in p["hashes"]})}
     save_json(registry_file(), data)
+    shutil.rmtree(pages_dir(), ignore_errors=True)
     return data
 
 

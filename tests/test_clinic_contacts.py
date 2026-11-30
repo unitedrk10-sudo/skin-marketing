@@ -377,3 +377,22 @@ def test_collect_stops_when_our_connection_is_down(cdir, monkeypatch):
     with pytest.raises(cc.ContactError, match="연결 실패"):
         cc.collect(workers=1)
     assert not any("checked_at" in e for e in cc.load_entries().values())             # 닫힘으로 잘못 적지 않는다
+
+
+def test_registry_crawl_resumes_after_connection_loss(cdir):
+    pages = {cc.REGISTRY: reg_page([reg_item("M-1", "Alpha", tel="+82-02-111-2222")], last=2),
+             cc.REGISTRY + "?curPage=2": reg_page([reg_item("M-2", "Beta", tel="+82-02-333-4444")], last=2),
+             cc.FACILITATORS: reg_page([reg_item("A-1", "Gamma Agency", tel="+82-010-5555-6666")], last=2),
+             cc.FACILITATORS + "?curPage=2": reg_page([reg_item("A-2", "Delta Agency", tel="+82-010-7777-8888")], last=2)}
+    down = {cc.FACILITATORS + "?curPage=2"}
+    asked = []
+    cc.set_fetcher(lambda url: asked.append(url) or ((0, url, "") if url in down else (200, url, pages[url])))
+    with pytest.raises(cc.ContactError, match="이어서"):
+        cc.refresh_registry()
+    cached = " ".join(p.read_text(encoding="utf-8") for p in cc.pages_dir().rglob("*.json"))
+    assert "Alpha" in cached and "5555" not in cached and "Gamma" not in cached      # 유치업자 쪽은 해시만 저장
+    down.clear()
+    asked.clear()
+    data = cc.refresh_registry()
+    assert asked == [cc.FACILITATORS + "?curPage=2"]                                 # 받은 쪽은 다시 받지 않는다
+    assert len(data["hospitals"]) == 2 and data["facilitator_count"] == 2 and not cc.pages_dir().exists()
