@@ -66,13 +66,16 @@ MESSENGERS = {"kakao", "whatsapp", "line"}
 ACCOUNT_HOSTS = {"blog.naver.com", "instagram.com", "facebook.com", "youtube.com", "linktr.ee", "x.com", "twitter.com", "litt.ly"}
 IG_RESERVED = {"p", "reel", "reels", "explore", "accounts", "stories", "tv", "direct", "about", "developer", "legal", "share"}
 BOOK_WORDS = re.compile(r"예약|reserv|booking|\bbook\b|appointment|预约|預約|予約", re.I)
+FRAME_SRC = re.compile(r"""<frame\s[^>]*?src=["']([^"']+)""", re.I)
+KAKAO_PAGE = re.compile(r"kakao|카카오|카톡", re.I)   # 카카오 채널로 넘겨 주는 자기 사이트 페이지 (kakao.html 등)
+KAKAO_PAGE_IN_SCRIPT = re.compile(r"""["']((?:https?://[^"'\s]+)?/[^"'\s]*kakao[^"'\s]*\.(?:php|html?|asp|jsp)[^"'\s]*)["']""", re.I)
 NAVER_ONLY = re.compile(r"네이버|naver", re.I)
 MESSENGER_WORDS = re.compile(r"카카오|카톡|kakao|talk|whats\s*app|왓츠앱|line|라인", re.I)
 CONSULT_WORDS = re.compile(r"상담|문의|consult|inquir|enquir|contact|counsel|咨询|諮詢|相談|問い合わせ", re.I)
 FOREIGN_WORDS = re.compile(r"english|global|international|foreign|외국인|국제", re.I)
 LANG_PATH = re.compile(r"/(en|eng|english|cn|zh|chn|chinese|jp|ja|jpn|japanese|ru|rus|th|vn|vi|global|intl)(?:/|$|[._?#])", re.I)
 NOT_CONTACT = re.compile(r"가맹|개원|창업|franchise|affiliat|brand|입점|제휴|모델|model|이벤트|event|오시는|location|의료진|원장|doctor|비급여|"
-                         r"의료비|price|비용|news|소식|공지|채용|recruit|career|후기|review|english|global", re.I)  # 예약·상담이 아닌 문의·안내 페이지
+                         r"의료비|price|비용|news|소식|공지|채용|recruit|career|후기|review|english|global|column|칼럼|blog|블로그|magazine|매거진", re.I)  # 예약·상담이 아닌 문의·안내 페이지
 ERROR_TITLE = re.compile(r"오류|에러|error|not found|404|페이지를 찾을 수", re.I)
 URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>()\\]+")
 
@@ -644,6 +647,10 @@ def analyze_page(page: str, url: str, home_host: str, terms: dict[str, list[str]
         for m in pattern.finditer(page.replace("\\/", "/")):  # JSON 안의 이스케이프된 주소 (https:\/\/...)
             if (c := classify(m[0])) and c[1] not in found:
                 add(m[0], "", "script")
+    for m in KAKAO_PAGE_IN_SCRIPT.finditer(page):  # 버튼 스크립트가 여는 카카오 안내 페이지 (window.open(".../kakao.open.php"))
+        href = urllib.parse.urljoin(url, m[1])
+        if _same_site(href, home_host):
+            internal.append((href, ""))
     text = " ".join(p.text) + " " + " ".join(t for _, t in internal)  # 외부 링크 글자·그림 설명(배너)은 세지 않는다
     return {"channels": list(found.values()), "internal": internal, "procedures": procedures_in(text, terms),
             "form": p.fields > 0, "title": re.sub(r"\s+", " ", p.title).strip()}
@@ -665,14 +672,14 @@ def _robots(url: str) -> urllib.robotparser.RobotFileParser:
 def _follow(internal: list[tuple[str, str]], home: str) -> list[tuple[str, str]]:
     """더 읽을 같은 사이트 페이지: 예약 → 상담 → 영문·외국인 순으로 최대 MAX_PAGES 개."""
     picked: list[tuple[str, str]] = []
-    for words in (BOOK_WORDS, CONSULT_WORDS, FOREIGN_WORDS):
+    for words in (KAKAO_PAGE, BOOK_WORDS, CONSULT_WORDS, FOREIGN_WORDS):
         for href, text in internal:
             if len(picked) >= MAX_PAGES:
                 return picked
             path = urllib.parse.unquote(urllib.parse.urlparse(href).path + "?" + urllib.parse.urlparse(href).query)
             if (href.rstrip("/") != home.rstrip("/") and href not in (h for h, _ in picked)
                     and not re.search(r"\.(pdf|jpe?g|png|gif|zip|hwp|docx?)$", href, re.I)
-                    and (words.search(text) or words.search(path))
+                    and (words.search(path) if words is KAKAO_PAGE else (words.search(text) or words.search(path)))
                     and (words is FOREIGN_WORDS or not NOT_CONTACT.search(text + " " + path))):  # 가맹·모델 문의로 자리를 쓰지 않게
                 picked.append((href, text))
     return picked
@@ -699,6 +706,11 @@ def collect_site(url: str, terms: dict[str, list[str]] | None = None) -> dict:
     if not _same_site(final, home_host):
         out["flags"].append("redirect_offsite")
         home_host = host_of(final)
+    if (fm := FRAME_SRC.search(page)) and _same_site(src := urllib.parse.urljoin(final, fm[1]), home_host) and rp.can_fetch(USER_AGENT, src):
+        _sleep(DELAY)  # 프레임셋 첫 화면 — 내용은 프레임 안에 있다
+        st, fin, sub = _fetch(src)
+        if st == 200 and sub:
+            final, page = fin, sub
     pages = [(final, analyze_page(page, final, home_host, terms))]
     for href, text in _follow(pages[0][1]["internal"], final):
         if not rp.can_fetch(USER_AGENT, href):
@@ -892,14 +904,21 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
         return bool(others)
 
     me = (e.get("hira") or {}).get("id") if m["status"] == "certain" else None
+    found = (site or {}).get("channels", [])
+    many = {t for t in ("naver_booking", "kakao") if len({c["url"] for c in found if c["type"] == t and c.get("how") != "registry"}) > 1}
     channels = []
-    for c in (site or {}).get("channels", []):
+    for c in found:
+        if c["type"] in many:
+            continue
+        if c["type"] in ("site_booking", "site_form") and NOT_CONTACT.search(
+                urllib.parse.unquote(urllib.parse.urlparse(c["url"]).path) + " " + c.get("context", "")):
+            continue  # 예전 수집분에도 같은 제외 규칙 (칼럼·가맹 문의 등)  # 지점이 여럿인 사이트 — 네이버 예약·카카오가 여러 개면 어느 것이 이 지점 것인지 모른다
         if c["type"] == "whatsapp" and _h("p:" + norm_phone(c["url"].rsplit("/", 1)[-1])) in hashes:
             flags.add("facilitator")
             continue
-        if shared("u:" + c["url"]) and c["role"] == "booking" and any(
+        if shared("u:" + c["url"]) and (c["role"] == "booking" or c["type"] in ("site_booking", "site_form")) and any(
                 not me or _hira_id(entries[o]) != me for o in users["u:" + c["url"]] - {no}):
-            continue  # 다른 기관(다른 지점)과 같은 예약 링크 — 어느 지점 예약인지 모른다
+            continue  # 다른 기관(다른 지점)과 같은 예약 링크·사이트 양식 — 어느 지점 것인지 모른다
         ctx = c.get("context", "")
         if c["role"] == "booking" and c["type"] in MESSENGERS and NAVER_ONLY.search(ctx) and not MESSENGER_WORDS.search(ctx):
             c = {**c, "role": "consult"}  # 예전 수집분도 같은 규칙으로

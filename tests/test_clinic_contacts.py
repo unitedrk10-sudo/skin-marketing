@@ -172,6 +172,20 @@ def test_only_real_booking_and_consult_pages_count_as_site_channels(cdir):
     assert [(c["type"], c["url"]) for c in out["channels"]] == [("site_form", "https://beta.example/counsel")]
 
 
+def test_own_kakao_redirect_page_is_followed(cdir):
+    """표본 검증 3차: 카카오 버튼이 자기 사이트의 안내 페이지(링크·스크립트)를 거쳐 채널로 넘어가는 곳."""
+    hop = '<script>location.replace("http://pf.kakao.com/_hop1/chat");</script>'
+    cc.set_fetcher(_site({"https://g.example/": '<a href="/mobile/kakao.html?sid=1" target="kakao"><img src="k.jpg"></a>',
+                          "https://g.example/mobile/kakao.html?sid=1": hop,
+                          "https://h.example/": '<script>$(".k").click(function(){window.open("http://h.example/common/kakao.open.php")});</script>',
+                          "http://h.example/common/kakao.open.php": hop.replace("_hop1", "_hop2")}))
+    assert [c["url"] for c in cc.collect_site("https://g.example/")["channels"]] == ["https://pf.kakao.com/_hop1"]
+    assert [c["url"] for c in cc.collect_site("https://h.example/")["channels"]] == ["https://pf.kakao.com/_hop2"]
+    cc.set_fetcher(_site({"https://f.example/": '<frameset><frame src="https://f.example/xe/" name="top"><frame src=""></frameset>',
+                          "https://f.example/xe/": '<a href="https://pf.kakao.com/_frm">카카오톡</a>'}))
+    assert [c["url"] for c in cc.collect_site("https://f.example/")["channels"]] == ["https://pf.kakao.com/_frm"]   # 프레임셋 첫 화면
+
+
 def test_channel_url_fixes_from_sample_check():
     assert cc.classify("https://wa.me/8201081103469") == ("whatsapp", "https://wa.me/821081103469")   # +82 뒤 0
     assert cc.classify("https://plus.kakao.com/home/@%EC%9E%AC%EC%8B%9C%EC%95%84") == (
