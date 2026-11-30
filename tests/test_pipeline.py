@@ -2026,6 +2026,117 @@ def test_no_clinic_list_in_sponsored_or_non_travel_posts(sponsored, tmp_path):
     assert "Do not name or recommend any clinic" in attractions_mod.context({"title": "COEX", "axis": "travel_guide"})
 
 
+# ---- 등록 기관 공식 채널 (2026-11-30, pipeline/clinic_contacts.py — 표시 규칙은 tests/test_clinic_contacts.py) ----
+
+contacts_mod = importlib.import_module("pipeline.clinic_contacts")
+
+
+def _registered(name_ko="글로우피부과의원", addr="서울 강남구 B", name_en="Glow Skin Clinic", no="M-2024-01-08-0001",
+                region="Seoul", district="Gangnam-gu", channels=None):
+    cid = clinics_mod.clinic_id({"name": name_ko, "addr": addr})
+    return {"no": no, "name_en": name_en, "name_ko": name_ko, "type": "Clinic", "region": region, "district": district,
+            "address": "1, Teheran-ro, Gangnam-gu, Seoul", "addr_ko": addr, "basis": ["dermatology"], "hira_id": cid,
+            "website": "https://glow.example",
+            "channels": channels or [
+                {"type": "naver_booking", "url": "https://booking.naver.com/booking/13/bizes/1", "role": "booking"},
+                {"type": "kakao", "url": "https://pf.kakao.com/_glow", "role": "booking"},
+                {"type": "whatsapp", "url": "https://wa.me/8221234567", "role": "consult"}]}
+
+
+def _public(*entries):
+    return {"list": list(entries), "by_hira": {e["hira_id"]: e for e in entries}, "as_of": "10. 2026"}
+
+
+def test_route_list_registry_channels_only_when_switched_on(env, tmp_path, monkeypatch):
+    _clinic_cache(tmp_path, [
+        {"name": "가까운피부과의원", "type": "의원", "addr": "서울 강남구 A", "district": "강남구 삼성동", "url": "",
+         "lat": 0, "lng": 0, "distance_m": 80},
+        {"name": "글로우피부과의원", "type": "의원", "addr": "서울 강남구 B", "district": "강남구 삼성동", "url": "",
+         "lat": 0, "lng": 0, "distance_m": 150}])
+    post = _travel_post(env)
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public(_registered()))
+    cfg = {**common.load_yaml("site.yaml"), "domain": ""}
+    off = site_mod.render_post(cfg, post)                                  # 기본(꺼짐): 지금 화면 그대로
+    assert "Listed in the official registry" not in off and "Naver Map" not in off and "data-geo-ad" not in off
+    assert "/cdn-cgi/trace" not in off and ">map</a>" in off
+    on = site_mod.render_post({**cfg, "clinic_contacts": True}, post,
+                              contact_urls={"M-2024-01-08-0001:kakao": "https://go.example/k1?s=blog"})
+    start = on.index("<li>글로우피부과의원")
+    row = on[start:on.index("</li>", start)]
+    assert '(Glow Skin Clinic) <span class="reg">Listed in the official registry</span>' in row
+    assert '<p class="contacts" data-geo-ad hidden>Glow Skin Clinic: ' in row               # 한국 방문자에게는 숨김
+    assert row.index("Naver booking") < row.index("KakaoTalk") < row.index("WhatsApp")      # 예약 → 상담
+    assert "(booking)" in row and "(consultation)" in row and 'aria-label="Glow Skin Clinic: KakaoTalk"' in row
+    assert 'href="https://go.example/k1?s=blog"' in row and 'href="https://wa.me/8221234567"' in row
+    near = on[on.index("<li>가까운피부과의원"):start]
+    assert "contacts" not in near and "Listed in" not in near                               # 등록 기관만
+    assert on.index("<li>가까운피부과의원") < start                                          # 순서(거리순) 그대로
+    assert on.count(">Naver Map</a>") == 2 and on.count(">Google Maps</a>") == 2              # 지도는 모든 병원에
+    assert "We do not book, arrange or receive any information" in on and 'href="/clinics/"' in on
+    assert "/cdn-cgi/trace" in on and '["KR"]' in on
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public())                       # 켰지만 검증 통과 기관이 없으면
+    empty = site_mod.render_post({**cfg, "clinic_contacts": True}, post)
+    assert 'href="/clinics/"' not in empty and "data-geo-ad" not in empty and "Listed in the official registry</span>" not in empty
+
+
+def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
+    beta = _registered(name_ko="", name_en="Beta Clinic", no="M-2", channels=[
+        {"type": "tel", "url": "tel:+8221112222", "label": "+82 2-111-2222", "role": "phone"},
+        {"type": "email", "url": "mailto:intl@beta.example", "label": "email", "role": "phone"}])
+    alpha = _registered(name_ko="알파피부과의원", addr="부산 해운대구 C", name_en="Alpha Derm", no="M-1", region="Busan",
+                        district="Haeundae-gu")
+    data = _public(alpha, beta)
+    monkeypatch.setattr(contacts_mod, "public", lambda: data)
+    cfg = {**common.load_yaml("site.yaml"), "domain": "example.com", "clinic_contacts": True}
+    out = site_mod.render_clinics_page(cfg, data)
+    assert out.index("<strong>Alpha Derm") < out.index("<strong>Beta Clinic")              # 영문 A–Z 그대로
+    assert '<form class="cfilter" id="cf" hidden>' in out and '<option value="busan">Busan</option>' in out
+    assert 'data-r="busan" data-d="haeundaegu"' in out and '<span lang="ko">알파피부과의원</span>' in out
+    assert 'href="tel:+8221112222" rel="nofollow noopener" aria-label' in out              # 전화는 추적기·새 창 없이
+    assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
+    assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out
+    assert "/cdn-cgi/trace" in out and "We do not book, arrange or receive any information" in out
+    assert f"{site_mod.CLINICS_PATH}" in site_mod.render_sitemap(cfg, [])
+    assert "/clinics/" not in site_mod.render_sitemap({**cfg, "clinic_contacts": False}, [])
+    assert "## Clinic registry" in site_mod.render_llms_txt(cfg, [])
+    assert "## Clinic registry" not in site_mod.render_llms_txt({**cfg, "clinic_contacts": False}, [])
+
+
+def test_contact_links_tracked_by_channel_type_only(env, monkeypatch):
+    entry = _registered(channels=[{"type": "kakao", "url": "https://pf.kakao.com/_glow", "role": "booking"},
+                                  {"type": "tel", "url": "tel:+8221112222", "label": "+82 2-111-2222", "role": "phone"},
+                                  {"type": "email", "url": "mailto:intl@glow.example", "label": "email", "role": "phone"}])
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public(entry))
+    monkeypatch.setenv("TRACKER_URL", "https://go.example")
+    monkeypatch.setenv("TRACKER_TOKEN", "x")
+    made = []
+
+    def fake_request(method, path, body=None, query=None):
+        made.append(body)
+        return {"code": f"c{len(made)}", "url": f"https://go.example/c{len(made)}"}
+
+    monkeypatch.setattr(tracker_mod, "_request", fake_request)
+    assert not any(k.startswith("_contact:") for k in site_mod.tracked_links([], {"clinic_contacts": False}))
+    links = site_mod.tracked_links([], {"clinic_contacts": True})
+    contact = {k: v for k, v in links.items() if k.startswith("_contact:")}
+    assert list(contact) == ["_contact:M-2024-01-08-0001:kakao"]                           # tel·mailto 는 바로 연결
+    assert contact["_contact:M-2024-01-08-0001:kakao"]["kind"] == "clinic_contact"
+    assert "Glow" not in json.dumps(contact) and all("Glow" not in b["label"] for b in made)   # 병원 이름 없음
+    site_mod.tracked_links([], {"clinic_contacts": True})
+    assert len(made) == 1                                                                   # 같은 주소면 다시 안 만든다
+    entry["channels"][0]["url"] = "https://pf.kakao.com/_glow2"
+    site_mod.tracked_links([], {"clinic_contacts": True})
+    assert len(made) == 2 and made[-1]["target_url"] == "https://pf.kakao.com/_glow2"       # 채널이 바뀌면 새 링크
+    links = site_mod.load_tracked_links()
+    raw = [{"day": "2026-12-05", "code": "c2", "source": "blog", "country": "US", "is_bot": 0, "clicks": 3, "unique_visitors": 2}]
+    rows = analytics_mod.enrich(raw, links, analytics_mod.load_catalog("procedures"))
+    assert rows[0]["kind"] == "clinic_contact" and rows[0]["channel"] == "kakao"
+    result = analytics_mod.analyze(rows, links, analytics_mod.load_catalog("procedures"), date(2026, 12, 31))
+    assert result["by_channel"] == [("kakao", 3)]
+    assert "연락 채널 종류별" in analytics_mod.render(result, date(2026, 12, 1), date(2026, 12, 31))
+    assert analytics_mod.clinic_clicks(raw, links) == []                                    # 병원별 영업 자료에 안 들어간다
+
+
 def test_clinic_refresh_needs_key_and_skips_fresh_cache(env, monkeypatch, tmp_path):
     monkeypatch.delenv("DATA_GO_KR_KEY", raising=False)
     assert clinics_mod.main(["refresh"]) == 0                        # 키 없으면 조용히

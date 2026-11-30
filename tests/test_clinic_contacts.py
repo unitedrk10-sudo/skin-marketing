@@ -1,0 +1,338 @@
+"""등록 외국인환자 유치 기관의 공식 채널 (pipeline/clinic_contacts.py) — 목록 읽기·매칭·채널 찾기·표시 규칙·층화 검증.
+병원 이름은 모두 가짜다."""
+
+import json
+import re
+
+import pytest
+
+from pipeline import clinic_contacts as cc
+from pipeline import clinics, common
+
+
+@pytest.fixture
+def cdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKIN_CONTENT_DIR", str(tmp_path / "content"))
+    monkeypatch.setattr(cc, "_sleep", lambda s: None)
+    cc._cache.clear()
+    yield tmp_path
+    cc.set_fetcher()
+
+
+def reg_item(no, name, area="Seoul", sites=(), addr="", tel="", email="", kind="Clinic"):
+    site_block = ("<h5 class=\"h5\">Website and SNS Url</h5><ul class=\"text-wrap\"><!-- note -->"
+                  + "".join(f'<li><a href="{u}" class="link-text">{u}</a></li>' for u in sites) + "</ul>") if sites else ""
+    mail = f'<li><strong>E-Mail</strong> <a href="mailto:{email}">{email}</a></li>' if email else ""
+    return (f'<li><div class="top"><span class="number">{no}</span><span class="title">{name}</span><span class="area">{area}</span>'
+            f'<a href="javascript:void(0);"><span class="hd-element">open</span></a></div><div class="bottom"><div class="text-type01">'
+            f'{site_block}<h5 class="h5">Address</h5><ul class="text-wrap"><li>{addr}<a href="https://www.google.com/maps?q=x" '
+            f'class="btn btn-map">View on Map</a></li></ul><h5 class="h5">International Healthcare Center</h5><ul class="text-wrap info">'
+            f'{mail}<!-- c --><li><strong>Tel</strong>{tel}</li><li><strong>Fax</strong>+82-02-000-0000</li></ul>'
+            f'<h5 class="h5">Hospital Type</h5><ul class="text-wrap"><li>\n{kind}</li></ul></div></div></li>')
+
+
+def reg_page(items, last=1):
+    return (f'<html><ul class="accordion-list">{"".join(items)}</ul><p class="txt">Updated as of 10. 2026.</p>'
+            f'<a rel="pageMove" href="?curPage={last}" title="Last" class="com last"></a></html>')
+
+
+# ---- 등록 목록 읽기 ----
+
+def test_registry_pages_parsed_and_guarded(cdir):
+    pages = {cc.REGISTRY: reg_page([reg_item("M-1", "Alpha Skin Clinic", sites=["https://alpha.example"],
+                                             addr="509, Gangnam-daero, Seocho-gu, Seoul, Korea", tel="+82-02-111-2222",
+                                             email="intl@alpha.example")], last=2),
+             cc.REGISTRY + "?curPage=2": reg_page([reg_item("M-2", "Beta Dental", kind="Dentistry Clinic", tel="+82-02-333-4444")], last=2),
+             cc.FACILITATORS: reg_page([reg_item("A-1", "Gamma Agency", tel="+82-010-5555-6666", email="agent@mail.example")])}
+    asked = []
+    cc.set_fetcher(lambda url: asked.append(url) or (200, url, pages[url]))
+    data = cc.refresh_registry()
+    assert [h["no"] for h in data["hospitals"]] == ["M-1", "M-2"] and data["as_of"] == "10. 2026"
+    alpha = data["hospitals"][0]
+    assert alpha["websites"] == ["https://alpha.example"] and alpha["tel"] == "+82-02-111-2222" and alpha["email"] == "intl@alpha.example"
+    assert alpha["address"] == "509, Gangnam-daero, Seocho-gu, Seoul, Korea" and alpha["type"] == "Clinic"
+    assert cc.REGISTRY + "?curPage=2" in asked
+    saved = json.dumps(common.load_json(cc.registry_file()), ensure_ascii=False)
+    assert "Gamma Agency" not in saved and "5555" not in saved and "agent@" not in saved   # 유치업자는 비교용 해시만
+    assert cc._h("p:" + cc.norm_phone("+82-010-5555-6666")) in data["facilitators"]
+    # 목록이 갑자기 줄면 (페이지 구조 변경 의심) 갱신하지 않고 알린다 — 데이터는 그대로
+    pages[cc.REGISTRY] = reg_page([], last=1)
+    with pytest.raises(cc.ContactError, match="갱신하지 않았습니다"):
+        cc.refresh_registry()
+    assert len(common.load_json(cc.registry_file())["hospitals"]) == 2
+
+
+def test_registry_read_failure_retries_then_stops(cdir):
+    cc.set_fetcher(lambda url: (503, url, ""))
+    with pytest.raises(cc.ContactError, match="읽지 못했습니다"):
+        cc.crawl(cc.REGISTRY)
+
+
+# ---- 영문 ↔ 한글 주소·전화 ----
+
+@pytest.mark.parametrize("ko,en", [
+    ("서울특별시 서초구 강남대로 509, 3층 (서초동)", "509, Gangnam-daero, Seocho-gu, Seoul, Korea"),
+    ("서울특별시 강남구 논현로175길 6", "6, Nonhyeon-ro 175-gil, Gangnam-gu, Seoul, Korea"),
+    ("서울특별시 강남구 선릉로 801, 2층", "2F, Seolleung-ro 801, Gangnam-gu, Seoul"),
+    ("서울특별시 성동구 왕십리로 10", "10 Wangsimni-ro, Seongdong-gu, Seoul"),
+    ("서울특별시 강남구 봉은사로 524", "524, Bongeunsa-ro, Gangnam-gu, Seoul"),
+    ("경기도 성남시 분당구 판교역로 235", "235, Pangyoyeok-ro, Bundang-gu, Seongnam-si, Gyeonggi-do"),
+    ("서울특별시 강남구 가로수길 5", "5, Garosu-gil, Gangnam-gu, Seoul"),
+])
+def test_road_address_keys_match_across_languages(ko, en):
+    region = "Gyeonggi-do" if "Gyeonggi" in en else "Seoul"
+    assert cc.address_key_ko(ko, ko[:2]) == cc.address_key_en(en, region) != ""
+
+
+def test_address_without_building_number_or_road_gives_no_key():
+    assert cc.address_key_en("Gangnam-daero, Seocho-gu, Seoul, Korea", "Seoul") == ""
+    assert cc.address_key_en("7, 8F Finance Plaza", "Busan") == ""
+    assert cc.address_key_ko("서울특별시 강남구 신사동 123-4", "서울") == ""
+
+
+def test_phone_normalized_and_mobile_never_linked():
+    assert cc.norm_phone("+82-02-6241-0001") == cc.norm_phone("02-6241-0001") == cc.norm_phone("+82-2-6241-0001") == "0262410001"
+    assert cc.phone_link("+82-051-862-0102") == ("tel:+82518620102", "+82 51-862-0102")
+    assert cc.phone_link("+82-010-1234-5678") is None          # 개인 휴대전화일 수 있다
+    assert cc.norm_phone("1588-1234") == "15881234"
+
+
+# ---- 매칭 ----
+
+def _hira(name, addr, tel="", url="", sido="서울", subjects=("14",)):
+    return {"name": name, "addr": addr, "tel": tel, "url": url, "sido": sido, "subjects": list(subjects), "type": "의원"}
+
+
+def test_match_needs_two_signals_for_certain():
+    rows = {"a": _hira("알파피부과의원", "서울특별시 서초구 강남대로 509", "02-111-2222", "http://www.alpha.example"),
+            "b": _hira("베타의원", "서울특별시 서초구 강남대로 509", "02-999-0000"),       # 같은 건물 다른 병원
+            "c": _hira("감마피부과의원", "서울특별시 강남구 도산대로 111", "02-555-0000", "https://chain.example"),
+            "d": _hira("감마피부과의원 2호점", "서울특별시 강남구 도산대로 222", "02-555-1111", "https://chain.example")}
+    idx = cc.hira_index(rows)
+    alpha = {"websites": ["https://alpha.example"], "tel": "+82-02-111-2222", "address": "509, Gangnam-daero, Seocho-gu, Seoul", "region": "Seoul"}
+    assert cc.match(alpha, idx) == {"status": "certain", "hira": "a", "signals": ["address", "domain", "phone"]}
+    only_building = {"websites": [], "tel": "", "address": "509, Gangnam-daero, Seocho-gu, Seoul", "region": "Seoul"}
+    assert cc.match(only_building, idx)["status"] == "multiple"          # 같은 건물 두 곳 → 사람 확인
+    branch = {"websites": ["https://chain.example/en"], "tel": "", "address": "222, Dosan-daero, Gangnam-gu, Seoul", "region": "Seoul"}
+    assert cc.match(branch, idx) == {"status": "certain", "hira": "d", "signals": ["address", "domain"]}   # 체인 = 도메인 + 주소
+    phone_only = {"websites": [], "tel": "+82-2-555-0000", "address": "", "region": "Seoul"}
+    assert cc.match(phone_only, idx) == {"status": "weak", "hira": "c", "signals": ["phone"]}
+    assert cc.match({"websites": [], "tel": "", "address": "", "region": "Seoul"}, idx) == {"status": "none"}
+
+
+# ---- 병원 사이트에서 채널 찾기 ----
+
+HOME = """<html><head><title>Alpha Skin</title></head><body>
+<nav><a href="/reservation/">온라인 예약</a> <a href="/en/">English</a> <a href="https://other-clinic.example/event">보톡스 이벤트</a></nav>
+<a href="http://pf.kakao.com/_abcD/chat"><img src="k.png" alt="카카오톡 예약"></a>
+<div class="quick" title="WhatsApp 상담" onclick="window.open('https://wa.me/821011112222')">WA</div>
+<a href="https://m.booking.naver.com/booking/13/bizes/123456/items/1">네이버</a>
+<a href="https://www.instagram.com/alpha_skin/">Instagram</a> <a href="https://www.instagram.com/p/XYZ/">post</a>
+<img src="banner.jpg" alt="써마지 할인">
+<p>리프팅 울쎄라 시술 안내 · 필러</p>
+<script>var chat = "https://lin.ee/AbC123";</script>
+</body></html>"""
+RESERVE = """<html><head><title>예약</title></head><body><form><input type="text" name="n"><input type="tel" name="p">
+<textarea name="m"></textarea></form></body></html>"""
+
+
+def _site(pages, robots=""):
+    def fetch(url):
+        if url.endswith("/robots.txt"):
+            return (200, url, robots) if robots else (404, url, "")
+        return (200, url, pages[url]) if url in pages else (404, url, "")
+    return fetch
+
+
+def test_collect_site_finds_channels_roles_and_aesthetic_terms(cdir):
+    cc.set_fetcher(_site({"https://alpha.example/": HOME, "https://alpha.example/reservation/": RESERVE,
+                          "https://alpha.example/en/": "<html><body>English</body></html>"}))
+    out = cc.collect_site("https://alpha.example/")
+    by = {c["type"]: c for c in out["channels"]}
+    assert by["kakao"]["url"] == "https://pf.kakao.com/_abcD" and by["kakao"]["role"] == "booking"   # 그림 설명 "예약"
+    assert by["whatsapp"]["url"] == "https://wa.me/821011112222" and by["whatsapp"]["role"] == "consult"
+    assert by["naver_booking"]["url"] == "https://booking.naver.com/booking/13/bizes/123456" and by["naver_booking"]["role"] == "booking"
+    assert by["instagram"]["url"] == "https://www.instagram.com/alpha_skin/" and by["instagram"]["role"] == "sns"
+    assert by["line"]["how"] == "script" and by["line"]["role"] == "consult"        # 스크립트 안 주소는 글자가 없어 상담으로
+    assert by["site_booking"]["url"] == "https://alpha.example/reservation/" and by["site_booking"]["role"] == "booking"
+    assert sum(c["type"] == "instagram" for c in out["channels"]) == 1             # 게시물 주소(/p/)는 계정 아님
+    # 미용 근거: 본문·같은 사이트 링크 글자만 — 외부 링크(보톡스 이벤트)·배너 그림 설명(써마지)은 세지 않는다
+    assert set(out["procedures"]) == {"ulthera", "filler"}
+    assert out["status"] == "ok" and not out["flags"]
+
+
+def test_robots_disallow_means_no_crawl(cdir):
+    cc.set_fetcher(_site({"https://alpha.example/": HOME}, robots="User-agent: *\nDisallow: /"))
+    out = cc.collect_site("https://alpha.example/")
+    assert out["status"] == "robots" and out["channels"] == []
+
+
+def test_redirect_to_other_domain_flagged(cdir):
+    def fetch(url):
+        if url.endswith("/robots.txt"):
+            return 404, url, ""
+        return 200, "https://elsewhere.example/home", "<html><a href='https://pf.kakao.com/_zz'>상담</a></html>"
+    cc.set_fetcher(fetch)
+    out = cc.collect_site("https://alpha.example/")
+    assert "redirect_offsite" in out["flags"] and out["channels"][0]["type"] == "kakao"
+
+
+# ---- 표시 규칙 ----
+
+def _entry(no, name, channels=(), procedures=None, subjects=("14",), tel=None, email="", kind="Clinic",
+           site="https://x.example", flags=(), status="ok"):
+    certain = bool(subjects)
+    digits = int(re.sub(r"\D", "", no) or 0)
+    tel = tel if tel is not None else f"+82-02-700-{digits:04d}"   # 병원마다 다른 번호
+    return {"registry": {"no": no, "name_en": name, "region": "Seoul", "websites": [site] if site else [], "tel": tel,
+                         "email": email, "address": "1, Teheran-ro, Gangnam-gu, Seoul", "type": kind},
+            "match": {"status": "certain", "hira": f"h{no}", "signals": ["domain", "phone"]} if certain else {"status": "none"},
+            "hira": {"id": f"h{no}", "name": f"{name} 한글", "addr": "서울특별시 강남구 테헤란로 1", "tel": "02-123-4567",
+                     "subjects": list(subjects)} if certain else None,
+            "site": {"url": site, "status": status, "flags": list(flags), "procedures": procedures or {},
+                     "channels": [{"type": t, "url": u, "role": r, "found_on": site, "how": "link"} for t, u, r in channels]},
+            "checked_at": "2026-11-30T00:00:00+00:00"}
+
+
+def test_display_order_fallbacks_and_exclusions():
+    entries = {
+        "M-1": _entry("M-1", "Alpha", [("instagram", "https://www.instagram.com/a/", "sns"), ("whatsapp", "https://wa.me/8210", "consult"),
+                                       ("kakao", "https://pf.kakao.com/_a", "booking"), ("naver_booking", "https://booking.naver.com/booking/13/bizes/1", "booking")]),
+        "M-2": _entry("M-2", "Beta", [("instagram", "https://www.instagram.com/b/", "sns")]),
+        "M-3": _entry("M-3", "Gamma", tel="+82-02-111-2222", email="intl@gamma.example"),
+        "M-4": _entry("M-4", "Delta", tel="+82-010-1234-5678"),
+        "M-5": _entry("M-5", "Epsilon", [("whatsapp", "https://wa.me/821055556666", "consult")]),
+        "M-6": _entry("M-6", "Zeta Teeth", kind="Dentistry Clinic"),
+        "M-7": _entry("M-7", "Eta", subjects=(), procedures={"botox": {}, "filler": {}}),
+        "M-8": _entry("M-8", "Theta", subjects=(), procedures={"botox": {}}),
+    }
+    d = cc.annotate(entries, hashes={cc._h("p:" + cc.norm_phone("821055556666"))})
+    assert [c["type"] for c in d["M-1"]["channels"]] == ["naver_booking", "kakao", "whatsapp"]   # 예약 → 상담, SNS 는 앱이 없을 때만
+    assert [c["type"] for c in d["M-2"]["channels"]] == ["instagram"] and d["M-2"]["stratum"] == "sns_only"
+    assert [(c["type"], c["url"]) for c in d["M-3"]["channels"]] == [("tel", "tel:+8221112222"), ("email", "mailto:intl@gamma.example")]
+    assert d["M-3"]["stratum"] == "phone_only"
+    assert "mobile_number" in d["M-4"]["flags"] and all(c["type"] != "tel" for c in d["M-4"]["channels"])
+    assert "facilitator" in d["M-5"]["flags"] and all(c["type"] != "whatsapp" for c in d["M-5"]["channels"])   # 유치업자 번호 제외
+    assert not d["M-6"]["included"]                                                                       # 치과는 대상 아님
+    assert d["M-7"]["basis"] == ["aesthetic"] and d["M-7"]["stratum"] == "aesthetic"
+    assert not d["M-8"]["included"] and d["M-8"]["stratum"] == "aesthetic_weak"
+    assert d["M-1"]["basis"] == ["dermatology"] and d["M-1"]["stratum"] == "booking_messenger"
+
+
+def test_shared_channel_blocked_unless_same_brand():
+    shared = [("kakao", "https://pf.kakao.com/_shared", "consult")]
+    entries = {"M-1": _entry("M-1", "Lumen Skin Clinic", shared, site="https://lumen-a.example"),
+               "M-2": _entry("M-2", "Orbit Plastic Surgery", shared, site="https://orbit.example"),
+               "M-3": _entry("M-3", "Nova Clinic Gangnam", [("kakao", "https://pf.kakao.com/_nova", "consult")], site="https://nova.example"),
+               "M-4": _entry("M-4", "Nova Clinic Busan", [("kakao", "https://pf.kakao.com/_nova", "consult")], site="https://nova.example/busan")}
+    d = cc.annotate(entries, hashes=set())
+    assert d["M-1"]["blocked"] and d["M-2"]["blocked"]                     # 다른 병원이 같은 채널 = 대행업체 의심 → 사람 확인
+    assert not d["M-3"]["blocked"] and "chain" in d["M-3"]["flags"]         # 같은 브랜드 지점은 정상
+    assert d["M-3"]["stratum"] == "shared"
+
+
+def test_not_collected_entries_are_never_included():
+    e = _entry("M-1", "Alpha")
+    del e["site"]
+    assert not cc.annotate({"M-1": e}, hashes=set())["M-1"]["included"]
+
+
+# ---- 층화 표본·검증 → 표시 ----
+
+def _save(entries):
+    common.save_json(cc.registry_file(), {"as_of": "10. 2026", "hospitals": [], "facilitators": []})
+    common.save_json(cc.contacts_file(), {"entries": entries})
+
+
+def test_wilson_upper_bound():
+    assert cc.wilson_upper(0, 30) == pytest.approx(0.1135, abs=1e-3)   # 오류 0 이어도 30개면 상한 약 11%
+    assert cc.wilson_upper(1, 30) > cc.MAX_ERROR
+    assert cc.wilson_upper(0, 0) == 1.0
+
+
+def test_sample_is_reproducible_and_census_for_small_strata(cdir):
+    booking = [("naver_booking", "https://booking.naver.com/booking/13/bizes/{}", "booking")]
+    entries = {f"M-{i:03d}": _entry(f"M-{i:03d}", f"Clinic {i:03d}", [(t, u.format(i), r) for t, u, r in booking]) for i in range(40)}
+    entries["M-900"] = _entry("M-900", "Solo", [("instagram", "https://www.instagram.com/solo/", "sns")])
+    _save(entries)
+    a = common.load_json(cc.sample(seed=7))
+    b = common.load_json(cc.sample(seed=7))
+    assert a["items"].keys() == b["items"].keys() and a["seed"] == 7               # 시드로 다시 뽑을 수 있다
+    assert a["sizes"] == {"booking_page": 40, "sns_only": 1}
+    assert sum(it["stratum"] == "booking_page" for it in a["items"].values()) == 30   # 큰 층은 30개
+    assert a["items"]["M-900"]["census"] is True                                       # 작은 층은 전수
+    assert len(cc.verify_files()) == 2                                                 # 같은 날 두 번 뽑으면 다른 파일
+
+
+def test_only_verified_strata_are_public(cdir):
+    entries = {"M-1": _entry("M-1", "Alpha", [("kakao", "https://pf.kakao.com/_a", "booking")]),
+               "M-2": _entry("M-2", "Beta", [("kakao", "https://pf.kakao.com/_b", "booking")]),
+               "M-3": _entry("M-3", "Gamma", [("instagram", "https://www.instagram.com/g/", "sns")])}
+    _save(entries)
+    assert cc.public()["list"] == []                                  # 검증 전에는 아무것도 내지 않는다
+    cc.sample(seed=1)
+    assert cc.public()["list"] == []                                  # 다 보기 전에도
+    cc.mark("M-1", "ok")
+    cc.mark("M-2", "bad", "대행업체 채널")
+    cc.mark("3", "ok")
+    pub = cc.public()
+    assert [x["no"] for x in pub["list"]] == ["M-1", "M-3"]           # 전수 층: 틀린 곳만 숨기고 나머지는 낸다
+    assert pub["by_hira"]["hM-1"]["name_en"] == "Alpha" and pub["list"][0]["channels"][0]["type"] == "kakao"
+    assert "확인 안 한 곳" in cc.verify_list() and "M-2" not in cc.verify_list().split("확인 안 한 곳")[1]
+
+
+def test_big_stratum_with_an_error_is_hidden(cdir):
+    entries = {f"M-{i:03d}": _entry(f"M-{i:03d}", f"Clinic {i:03d}", [("kakao", f"https://pf.kakao.com/_{i}", "booking")]) for i in range(25)}
+    _save(entries)
+    data = common.load_json(cc.sample(seed=3))
+    for n, no in enumerate(data["items"], 1):
+        cc.mark(no, "bad" if n == 1 else "ok")
+    state = cc.verify_state()["strata"]["booking_messenger"]
+    assert state["errors"] == 1 and not state["pass"]                 # 25곳 → 25개 표본 (전수 아님), 오류 1 → 상한 5% 넘음
+    assert cc.public()["list"] == []
+    with pytest.raises(cc.ContactError):
+        cc.mark("M-000", "maybe")
+
+
+def test_rebuild_drops_hospitals_no_longer_registered(cdir):
+    common.save_json(cc.contacts_file(), {"entries": {"M-OLD": _entry("M-OLD", "Gone")}})
+    reg = {"as_of": "11. 2026", "hospitals": [{"no": "M-1", "name_en": "Alpha", "region": "Seoul", "websites": ["https://alpha.example"],
+                                               "address": "509, Gangnam-daero, Seoul", "email": "", "tel": "+82-02-111-2222", "type": "Clinic"}]}
+    hira = {clinics.clinic_id({"name": "알파의원", "addr": "서울특별시 서초구 강남대로 509"}):
+            _hira("알파의원", "서울특별시 서초구 강남대로 509", "02-111-2222", "https://alpha.example")}
+    entries = cc.rebuild(reg, hira)
+    assert list(entries) == ["M-1"] and entries["M-1"]["match"]["status"] == "certain"
+    assert entries["M-1"]["hira"]["name"] == "알파의원"
+
+
+def test_collect_keeps_going_when_one_site_fails(cdir, monkeypatch):
+    reg = {"as_of": "10. 2026", "hospitals": [
+        {"no": "M-1", "name_en": "Alpha", "region": "Seoul", "websites": ["https://alpha.example"], "address": "", "email": "",
+         "tel": "+82-02-111-1111", "type": "Clinic"},
+        {"no": "M-2", "name_en": "Beta", "region": "Seoul", "websites": ["https://beta.example"], "address": "", "email": "",
+         "tel": "+82-02-222-2222", "type": "Clinic"},
+        {"no": "M-3", "name_en": "Gamma Dental", "region": "Seoul", "websites": ["https://gamma.example"], "address": "", "email": "",
+         "tel": "+82-02-333-3333", "type": "Dentistry Clinic"}]}
+    common.save_json(cc.registry_file(), reg)
+    common.save_json(cc.hira_file(), {"rows": {}})
+    seen = []
+
+    def fake_site(url, terms):
+        seen.append(url)
+        if "alpha" in url:
+            raise RuntimeError("boom")
+        return {"url": url, "status": "ok", "flags": [], "channels": [], "procedures": {}, "pages": [url]}
+
+    monkeypatch.setattr(cc, "collect_site", fake_site)
+    assert cc.collect() == {"error": 1, "ok": 1}
+    entries = cc.load_entries()
+    assert "checked_at" not in entries["M-1"] and entries["M-2"]["checked_at"]       # 실패한 곳은 다음 실행에서 다시
+    assert all("gamma" not in u for u in seen)                                        # 치과는 모으지 않는다
+    assert cc.collect() == {"error": 1}                                               # 30일 안에 본 곳은 건너뛴다
+
+
+def test_robots_blocked_site_is_its_own_flag():
+    e = _entry("M-1", "Alpha", status="robots", email="intl@alpha.example")
+    d = cc.annotate({"M-1": e}, hashes=set())["M-1"]
+    assert "robots" in d["flags"] and "site_down" not in d["flags"] and d["stratum"] == "site_down"
+    assert [c["type"] for c in d["channels"]] == ["tel", "email"]

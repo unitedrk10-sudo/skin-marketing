@@ -11,22 +11,25 @@
 #   - 외국인 인기 시술: 아쿠아필·하이드라페이셜, 스킨부스터(리쥬란·쥬베룩), 리프팅(슈링크·인모드·써마지), 보톡스·필러 (Creatrip 2026)
 #   - 서양 방문객 후기에 자주 나오는 것: 리쥬란·써마지·엑셀V(홍조·혈관) (AOL/Travel+Leisure 2026)
 
+# site_terms: 병원 공식 사이트의 진료 안내에서 미용 시술을 알아보는 한·영 용어 (2026-11-30, pipeline/clinic_contacts.py —
+#   다른 과로 등록된 의원은 서로 다른 시술 2개 이상이 나와야 미용 기관으로 넣는다). 여드름·화장품·여행은 미용 시술 근거가 아니라 없다.
+
 procedures:
-  rejuran:          {name: "Rejuran (PN skin booster)", group: skin_booster, demand: 5, keywords: [rejuran, polynucleotide, pn, salmon dna, salmon sperm]}
-  juvelook:         {name: "Juvelook", group: skin_booster, demand: 4, keywords: [juvelook, pdlla]}
-  re2o:             {name: "Re2O (Lituo)", group: skin_booster, demand: 2, keywords: [re2o, lituo, "리투오"]}
-  skin_booster:     {name: "Skin boosters (general)", demand: 4, keywords: [skin booster, skinbooster, profhilo, hyaluronic acid injection]}
-  pdrn_exosome:     {name: "PDRN / exosome", group: skin_booster, demand: 4, keywords: [pdrn, exosome]}
-  botox:            {name: "Botulinum toxin", group: injectable, demand: 4, keywords: [botox, botulinum, toxin, jaw reduction, masseter]}
-  filler:           {name: "Dermal fillers", group: injectable, demand: 3, keywords: [filler]}
-  ulthera:          {name: "Ultherapy / HIFU", group: lifting, demand: 4, keywords: [ulthera, ultherapy, hifu]}
-  shurink:          {name: "Shurink", group: lifting, demand: 3, keywords: [shurink, shrink universe]}
-  thermage_rf:      {name: "Thermage / monopolar RF", group: lifting, demand: 5, keywords: [thermage, onda, monopolar]}
-  rf_microneedling: {name: "RF microneedling", group: lifting, demand: 3, keywords: [potenza, microneedling, sylfirm, genius rf]}
-  titanium:         {name: "Titanium lifting", group: lifting, demand: 3, keywords: [titanium lifting, titanium lift, titanium]}
-  laser_toning:     {name: "Laser toning / pigment", group: laser, demand: 3, keywords: [laser toning, pico, picosecond, melasma, pigmentation]}
-  vascular:         {name: "Redness / vascular laser (Excel V)", group: laser, demand: 3, keywords: [excel v, redness, rosacea, vascular laser, broken capillaries]}
-  facial:           {name: "Aqua peel / hydrafacial", demand: 3, keywords: [aqua peel, aquapeel, hydrafacial, hydra facial, glass skin facial]}
+  rejuran:          {name: "Rejuran (PN skin booster)", group: skin_booster, demand: 5, keywords: [rejuran, polynucleotide, pn, salmon dna, salmon sperm], site_terms: [리쥬란, rejuran]}
+  juvelook:         {name: "Juvelook", group: skin_booster, demand: 4, keywords: [juvelook, pdlla], site_terms: [쥬베룩, juvelook]}
+  re2o:             {name: "Re2O (Lituo)", group: skin_booster, demand: 2, keywords: [re2o, lituo, "리투오"], site_terms: [리투오]}
+  skin_booster:     {name: "Skin boosters (general)", demand: 4, keywords: [skin booster, skinbooster, profhilo, hyaluronic acid injection], site_terms: [스킨부스터, 물광주사, skin booster, profhilo, 프로파일로]}
+  pdrn_exosome:     {name: "PDRN / exosome", group: skin_booster, demand: 4, keywords: [pdrn, exosome], site_terms: [엑소좀, pdrn, exosome]}
+  botox:            {name: "Botulinum toxin", group: injectable, demand: 4, keywords: [botox, botulinum, toxin, jaw reduction, masseter], site_terms: [보톡스, 보툴리눔, 사각턱 보톡스, botox]}
+  filler:           {name: "Dermal fillers", group: injectable, demand: 3, keywords: [filler], site_terms: [필러, filler]}
+  ulthera:          {name: "Ultherapy / HIFU", group: lifting, demand: 4, keywords: [ulthera, ultherapy, hifu], site_terms: [울쎄라, 울세라, 하이푸, ulthera, ultherapy, hifu]}
+  shurink:          {name: "Shurink", group: lifting, demand: 3, keywords: [shurink, shrink universe], site_terms: [슈링크, shurink]}
+  thermage_rf:      {name: "Thermage / monopolar RF", group: lifting, demand: 5, keywords: [thermage, onda, monopolar], site_terms: [써마지, 온다리프팅, 온다 리프팅, thermage]}
+  rf_microneedling: {name: "RF microneedling", group: lifting, demand: 3, keywords: [potenza, microneedling, sylfirm, genius rf], site_terms: [포텐자, 실펌, potenza, sylfirm]}
+  titanium:         {name: "Titanium lifting", group: lifting, demand: 3, keywords: [titanium lifting, titanium lift, titanium], site_terms: [티타늄리프팅, 티타늄 리프팅, titanium lifting]}
+  laser_toning:     {name: "Laser toning / pigment", group: laser, demand: 3, keywords: [laser toning, pico, picosecond, melasma, pigmentation], site_terms: [레이저토닝, 레이저 토닝, 피코토닝, 피코 토닝, 피코슈어, laser toning, pico toning, picosure]}
+  vascular:         {name: "Redness / vascular laser (Excel V)", group: laser, demand: 3, keywords: [excel v, redness, rosacea, vascular laser, broken capillaries], site_terms: [엑셀브이, 엑셀v, excel v]}
+  facial:           {name: "Aqua peel / hydrafacial", demand: 3, keywords: [aqua peel, aquapeel, hydrafacial, hydra facial, glass skin facial], site_terms: [아쿠아필, 하이드라페이셜, aqua peel, aquapeel, hydrafacial]}
   acne_scar:        {name: "Acne & acne scars", demand: 3, keywords: [acne, scar]}
   skincare:         {name: "Skincare & recovery products", demand: 3, keywords: [skincare, cica, panthenol, sunscreen, serum, cream, aftercare]}
   travel:           {name: "Trip planning & logistics", demand: 4, keywords: [itinerary, trip, travel, k-eta, visa, tax refund, vat refund, airport, flight, flying]}
