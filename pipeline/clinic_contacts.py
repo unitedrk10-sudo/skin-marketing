@@ -31,7 +31,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
+import zlib
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -49,6 +51,8 @@ MAX_BYTES = 1_500_000
 RECHECK_DAYS = 30
 DROP_GUARD = 0.8          # 읽은 행 수가 지난번의 80% 아래면 갱신하지 않는다 (페이지 구조 변경 의심 — 데이터는 지우지 않음)
 MAX_PAGES = 3             # 첫 화면 외에 더 읽는 같은 사이트 페이지 (예약·상담·영문)
+WORKERS = 4               # 동시에 읽는 병원 수 (병원마다 사이트가 달라 사이트당 1초 1요청은 그대로)
+NET_DOWN = 15             # 연결 실패가 연달아 이만큼이면 우리 회선 문제로 보고 멈춘다 (병원을 "닫힘"으로 잘못 적지 않게)
 SUBJECTS = {"14": "dermatology", "08": "plastic_surgery"}
 SKIP_TYPES = re.compile(r"dent|korean medicine", re.I)   # 치과·한방은 대상 아님
 SAMPLE_PER, CENSUS_MAX, MAX_ERROR = 30, 20, 0.05          # 층마다 30개, 20개 이하면 전수, Wilson 95% 상한 5%
@@ -119,13 +123,25 @@ def _decode(raw: bytes, charset: str | None) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
+def _inflate(raw: bytes, encoding: str) -> bytes:
+    """gzip·deflate 응답 풀기 (잘린 응답도 푼 데까지, 풀린 크기는 MAX_BYTES 까지)."""
+    if encoding not in ("gzip", "x-gzip", "deflate"):
+        return raw
+    for wbits in ((16 + zlib.MAX_WBITS,) if "gzip" in encoding else (zlib.MAX_WBITS, -zlib.MAX_WBITS)):
+        try:
+            return zlib.decompressobj(wbits).decompress(raw, MAX_BYTES)
+        except zlib.error:
+            continue
+    return b""
+
+
 def _http_get(url: str) -> tuple[int, str, str]:
-    """(HTTP 상태, 최종 주소, HTML). 연결 실패는 상태 0."""
+    """(HTTP 상태, 최종 주소, HTML). 연결 실패는 상태 0. 압축 전송을 받는다 (느린 회선에서 받는 양을 줄인다)."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.8",
-                                               "Accept-Language": "en,ko;q=0.8"})
+                                               "Accept-Language": "en,ko;q=0.8", "Accept-Encoding": "gzip, deflate"})
     try:
         with urllib.request.urlopen(req, timeout=25) as resp:
-            raw = resp.read(MAX_BYTES)
+            raw = _inflate(resp.read(MAX_BYTES), (resp.headers.get("Content-Encoding") or "").strip().lower())
             return resp.status, resp.geturl(), _decode(raw, resp.headers.get_content_charset())
     except urllib.error.HTTPError as e:
         return e.code, url, ""
@@ -617,6 +633,7 @@ def collect_site(url: str, terms: dict[str, list[str]] | None = None) -> dict:
         return out
     _sleep(DELAY)
     status, final, page = _fetch(url)
+    out["http"] = status
     if status != 200 or not page:
         out["status"] = "site_down"
         return out
@@ -705,34 +722,54 @@ def _stale(entry: dict, now: datetime) -> bool:
     return not checked or (now - datetime.fromisoformat(checked)).days >= RECHECK_DAYS
 
 
-def collect(limit: int | None = None, force: bool = False) -> dict:
+def collect(limit: int | None = None, force: bool = False, workers: int = WORKERS) -> dict:
     """공식 사이트에서 채널 모으기. 피부과·성형외과(매칭 확실) 먼저, 그다음 다른 과 등록 기관(미용 근거 찾기).
-    20곳마다 저장하므로 끊겨도 다음 실행이 이어서 한다."""
+    20곳마다 저장하므로 끊겨도 다음 실행이 이어서 한다. 연결이 안 된 곳(사이트 닫힘)은 다음 실행에서 다시 본다.
+    연결 실패가 NET_DOWN 번 연달아 나면 우리 회선 문제로 보고 멈춘다."""
     if not (registry_file().exists() and hira_file().exists()):
         raise ContactError("등록 목록·심평원 자료가 없습니다 — 먼저 python -m pipeline.clinic_contacts refresh")
     entries = rebuild()
     now = datetime.now(timezone.utc)
     targets = [no for no, e in entries.items() if not SKIP_TYPES.search(e["registry"]["type"]) and (force or _stale(e, now))]
     targets.sort(key=lambda no: (not (entries[no]["match"]["status"] == "certain"), no))
+    todo = targets[:limit] if limit else targets
     terms = site_terms()
     done = Counter()
-    for n, no in enumerate(targets[:limit] if limit else targets, 1):
-        e = entries[no]
-        url = website_for(e)
-        try:
-            site = collect_site(url, terms) if url else {"url": "", "status": "no_site", "flags": [], "channels": [],
-                                                          "procedures": {}, "pages": []}
-        except Exception as err:  # noqa: BLE001 — 한 곳의 오류로 전체를 멈추지 않는다 (다음 실행에서 다시)
-            log.warning("채널 수집 실패 %s %s: %s", no, url, err)
-            done["error"] += 1
-            continue
-        site["channels"] = _registry_channels(e["registry"]) + [c for c in site["channels"]
-                                                                 if c["url"] not in {x["url"] for x in _registry_channels(e["registry"])}]
-        e["site"], e["checked_at"] = site, now_iso()
-        done[site["status"]] += 1
-        if n % 20 == 0:
-            save_entries(entries)
-            log.info("채널 수집 %d/%d", n, len(targets[:limit] if limit else targets))
+
+    def work(no: str) -> dict:
+        url = website_for(entries[no])
+        if not url:
+            return {"url": "", "status": "no_site", "flags": [], "channels": [], "procedures": {}, "pages": []}
+        return collect_site(url, terms)
+
+    net_fail = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {pool.submit(work, no): no for no in todo}
+        for n, fut in enumerate(as_completed(futures), 1):
+            no = futures[fut]
+            try:
+                site = fut.result()
+            except Exception as err:  # noqa: BLE001 — 한 곳의 오류로 전체를 멈추지 않는다 (다음 실행에서 다시)
+                log.warning("채널 수집 실패 %s: %s", no, err)
+                done["error"] += 1
+                continue
+            net_fail = net_fail + 1 if site.get("http") == 0 else 0
+            if net_fail >= NET_DOWN:
+                for f in futures:
+                    f.cancel()
+                save_entries(entries)
+                raise ContactError(f"연결 실패가 {NET_DOWN}번 연달아 났습니다 — 회선을 확인하고 다시 실행하면 이어서 모읍니다 "
+                                   f"(이번 실행: {dict(done)})")
+            e = entries[no]
+            own = _registry_channels(e["registry"])
+            site["channels"] = own + [c for c in site["channels"] if c["url"] not in {x["url"] for x in own}]
+            e["site"] = site
+            if site["status"] != "site_down":
+                e["checked_at"] = now_iso()   # 닫힌 곳은 checked_at 없이 두어 다음 실행에서 다시 본다
+            done[site["status"]] += 1
+            if n % 20 == 0:
+                save_entries(entries)
+                log.info("채널 수집 %d/%d %s", n, len(todo), dict(done))
     save_entries(entries)
     return dict(done)
 
@@ -1048,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("collect", help="공식 사이트에서 채널 모으기")
     c.add_argument("--limit", type=int)
     c.add_argument("--force", action="store_true")
+    c.add_argument("--workers", type=int, default=WORKERS)
     sub.add_parser("status")
     s = sub.add_parser("sample", help="층화 무작위 표본")
     s.add_argument("--seed", type=int)
@@ -1065,7 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"등록 병원 {len(data['hospitals'])}곳 ({data['as_of']}) · 유치업자 {data['facilitator_count']}곳 · 심평원 {len(rows)}곳")
         print(status_text())
     elif args.cmd == "collect":
-        done = collect(args.limit, args.force)
+        done = collect(args.limit, args.force, args.workers)
         print("수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"))
     elif args.cmd == "status":
         print(status_text())

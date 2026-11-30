@@ -336,3 +336,44 @@ def test_robots_blocked_site_is_its_own_flag():
     d = cc.annotate({"M-1": e}, hashes=set())["M-1"]
     assert "robots" in d["flags"] and "site_down" not in d["flags"] and d["stratum"] == "site_down"
     assert [c["type"] for c in d["channels"]] == ["tel", "email"]
+
+
+def test_compressed_responses_are_inflated():
+    import gzip
+    import zlib
+    page = b"<html>" + "예약 ".encode() * 2000 + b"</html>"
+    assert cc._inflate(gzip.compress(page), "gzip") == page
+    assert cc._inflate(zlib.compress(page), "deflate") == page
+    raw_deflate = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    assert cc._inflate(raw_deflate.compress(page) + raw_deflate.flush(), "deflate") == page
+    assert page.startswith(cc._inflate(gzip.compress(page)[:200], "gzip"))     # 잘린 응답도 푼 데까지
+    assert cc._inflate(page, "") == page
+
+
+def _reg(n):
+    return {"as_of": "10. 2026", "hospitals": [
+        {"no": f"M-{i}", "name_en": f"Clinic {i}", "region": "Seoul", "websites": [f"https://c{i}.example"], "address": "",
+         "email": "", "tel": f"+82-02-700-{i:04d}", "type": "Clinic"} for i in range(n)]}
+
+
+def test_closed_sites_are_retried_next_run(cdir, monkeypatch):
+    common.save_json(cc.registry_file(), _reg(2))
+    common.save_json(cc.hira_file(), {"rows": {}})
+    monkeypatch.setattr(cc, "collect_site", lambda url, terms: {
+        "url": url, "status": "site_down" if "c0" in url else "ok", "http": 404 if "c0" in url else 200,
+        "flags": [], "channels": [], "procedures": {}, "pages": []})
+    assert cc.collect() == {"site_down": 1, "ok": 1}
+    entries = cc.load_entries()
+    assert entries["M-0"]["site"]["status"] == "site_down" and "checked_at" not in entries["M-0"]
+    assert cc.collect() == {"site_down": 1}                                           # 닫힌 곳만 다시 본다
+
+
+def test_collect_stops_when_our_connection_is_down(cdir, monkeypatch):
+    common.save_json(cc.registry_file(), _reg(8))
+    common.save_json(cc.hira_file(), {"rows": {}})
+    monkeypatch.setattr(cc, "NET_DOWN", 3)
+    monkeypatch.setattr(cc, "collect_site", lambda url, terms: {
+        "url": url, "status": "site_down", "http": 0, "flags": [], "channels": [], "procedures": {}, "pages": []})
+    with pytest.raises(cc.ContactError, match="연결 실패"):
+        cc.collect(workers=1)
+    assert not any("checked_at" in e for e in cc.load_entries().values())             # 닫힘으로 잘못 적지 않는다
