@@ -4086,9 +4086,20 @@ def test_citation_check_counts_our_domain(env, monkeypatch, tmp_path):
         calls[q] += 1
         return answers[q]
     monkeypatch.setattr(cc.llm, "generate", generate)
-    res = cc.check()
+    web.set_resolver(lambda url: "https://skinboundkorea.com/rejuran-guide/")   # 검색 연동 리디렉션 → 실제 주소
+    try:
+        res = cc.check()
+    finally:
+        web.set_resolver()
     assert (res["cited"], res["measured"], res["total"]) == (1, 2, 3) and res["results"][1]["sources"] == ["aad.org"]
+    assert res["results"][0]["urls"] == ["https://skinboundkorea.com/rejuran-guide/"]   # 인용된 페이지 주소도 남긴다
+    assert res["results"][1]["urls"] == ["https://www.aad.org/x"] and res["results"][2]["urls"] == []
     assert calls == {"q1": 1, "q2": 1, "q3": 2}                     # 출처 없을 때만 한 번 더
+    web.set_resolver(lambda url: None)                                                    # 못 풀면 주소는 빼고 도메인만
+    try:
+        assert cc.check()["results"][0]["urls"] == []
+    finally:
+        web.set_resolver()
     line = cc.report_lines(res)[0]
     assert "우리 사이트 인용 1/2" in line and "측정 실패 1" in line
     # 이름·우리만 답할 질문은 따로 센다 — 맨 위 숫자(추이 비교)는 일반 질문만 (2026-11-20)
