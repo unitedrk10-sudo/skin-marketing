@@ -13,6 +13,7 @@ llms.txt, rss.xml. 스폰서 글: 광고 배지·표시, 병원 링크 rel="spon
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import importlib
 import html
@@ -886,6 +887,12 @@ BASIS_LABEL = {"dermatology": "dermatology department (HIRA)", "plastic_surgery"
                "aesthetic": "lists aesthetic treatments on its own website"}
 
 
+def registry_month(as_of: str) -> str:
+    """등록 목록 기준일 "10. 2026" → "October 2026" (형식이 다르면 그대로)."""
+    m = re.fullmatch(r"\s*(\d{1,2})\.\s*(\d{4})\s*", as_of or "")
+    return f"{calendar.month_name[int(m[1])]} {m[2]}" if m and 1 <= int(m[1]) <= 12 else (as_of or "-")
+
+
 def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = None) -> str:
     """/clinics/ — 등록 외국인환자 유치 기관 중 피부과·성형외과·미용 시술 기관 전부 (2026-11-30, pipeline/clinic_contacts.py).
     순서는 영문 등록 이름 A–Z 고정, 지역으로 거르기만 한다. 추천·순위·후기·가격·시술로 거르기 없음. 채널 줄은 한국 방문자에게 숨김."""
@@ -914,7 +921,7 @@ def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = Non
                f"or plastic surgery department, or aesthetic treatments listed on their own websites. Alphabetical; not a recommendation.")
     body = f"""<div class="page"><h1>{esc(title)}</h1>
 <p>Every clinic in the Korean government's <a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">Medical Korea registry</a>
-of medical institutions for international patients (as of {esc(data["as_of"] or "-")}) that has a dermatology or plastic surgery
+of medical institutions for international patients (as of {esc(registry_month(data["as_of"]))}) that has a dermatology or plastic surgery
 department in Korea's public health-insurance data (HIRA), or that lists at least two aesthetic treatments on its own website.
 The order is alphabetical by registered English name and never changes for payment. We do not recommend, rank or review clinics.
 "Advertiser" marks clinics that pay us for labeled ads; it changes nothing else.</p>

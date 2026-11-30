@@ -2095,6 +2095,7 @@ def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
     assert 'href="tel:+8221112222" rel="nofollow noopener" aria-label' in out              # 전화는 추적기·새 창 없이
     assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
     assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out
+    assert site_mod.registry_month("10. 2026") == "October 2026" and site_mod.registry_month("") == "-"
     assert "/cdn-cgi/trace" in out and "We do not book, arrange or receive any information" in out
     assert f"{site_mod.CLINICS_PATH}" in site_mod.render_sitemap(cfg, [])
     assert "/clinics/" not in site_mod.render_sitemap({**cfg, "clinic_contacts": False}, [])
