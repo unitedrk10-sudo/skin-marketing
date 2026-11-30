@@ -161,6 +161,34 @@ def test_collect_site_finds_channels_roles_and_aesthetic_terms(cdir):
     assert out["status"] == "ok" and not out["flags"]
 
 
+def test_only_real_booking_and_consult_pages_count_as_site_channels(cdir):
+    """표본 검증(2026-11-30)에서 나온 오분류: 가맹 문의·모델 모집·오류 페이지는 입력 칸이 있어도 상담 채널이 아니다."""
+    home = """<html><body><a href="/franchise/">가맹문의</a> <a href="/model">성형모델모집 상담</a>
+    <a href="/bbs/write.php?bo_table=book">온라인예약</a> <a href="/counsel">온라인상담</a></body></html>"""
+    cc.set_fetcher(_site({"https://beta.example/": home, "https://beta.example/franchise/": RESERVE,
+                          "https://beta.example/model": RESERVE, "https://beta.example/counsel": RESERVE.replace("예약", "상담"),
+                          "https://beta.example/bbs/write.php?bo_table=book": RESERVE.replace("예약", "오류안내 페이지")}))
+    out = cc.collect_site("https://beta.example/")
+    assert [(c["type"], c["url"]) for c in out["channels"]] == [("site_form", "https://beta.example/counsel")]
+
+
+def test_channel_url_fixes_from_sample_check():
+    assert cc.classify("https://wa.me/8201081103469") == ("whatsapp", "https://wa.me/821081103469")   # +82 뒤 0
+    assert cc.classify("https://plus.kakao.com/home/@%EC%9E%AC%EC%8B%9C%EC%95%84") == (
+        "kakao", "https://plus.kakao.com/home/@%EC%9E%AC%EC%8B%9C%EC%95%84")
+
+
+def test_korean_domain_is_requested_as_punycode(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(req.full_url)
+        raise OSError("offline")
+    monkeypatch.setattr(cc.urllib.request, "urlopen", urlopen)
+    assert cc._http_get("http://www.한글병원.com/예약")[0] == 0
+    assert seen == ["http://www.xn--bj0b04zmqhs7o.com/%EC%98%88%EC%95%BD"]
+
+
 def test_robots_disallow_means_no_crawl(cdir):
     cc.set_fetcher(_site({"https://alpha.example/": HOME}, robots="User-agent: *\nDisallow: /"))
     out = cc.collect_site("https://alpha.example/")

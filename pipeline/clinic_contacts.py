@@ -69,15 +69,20 @@ BOOK_WORDS = re.compile(r"예약|reserv|booking|\bbook\b|appointment|预约|預�
 CONSULT_WORDS = re.compile(r"상담|문의|consult|inquir|enquir|contact|counsel|咨询|諮詢|相談|問い合わせ", re.I)
 FOREIGN_WORDS = re.compile(r"english|global|international|foreign|외국인|국제", re.I)
 LANG_PATH = re.compile(r"/(en|eng|english|cn|zh|chn|chinese|jp|ja|jpn|japanese|ru|rus|th|vn|vi|global|intl)(?:/|$|[._?#])", re.I)
+NOT_CONTACT = re.compile(r"가맹|개원|창업|franchise|affiliat|brand|입점|제휴|모델|model|이벤트|event|오시는|location|의료진|원장|doctor|비급여|"
+                         r"의료비|price|비용|news|소식|공지|채용|recruit|career|후기|review|english|global", re.I)  # 예약·상담이 아닌 문의·안내 페이지
+ERROR_TITLE = re.compile(r"오류|에러|error|not found|404|페이지를 찾을 수", re.I)
 URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>()\\]+")
 
 CHANNEL_URLS = [  # (종류, 패턴, 정규화) — 병원 사이트·등록 목록에 걸린 주소만 쓴다
     ("naver_booking", re.compile(r"https?://(?:m\.)?booking\.naver\.com/booking/(\d+)/bizes/(\d+)", re.I),
      lambda m: f"https://booking.naver.com/booking/{m[1]}/bizes/{m[2]}"),
     ("kakao", re.compile(r"https?://pf\.kakao\.com/(_[A-Za-z0-9]+)", re.I), lambda m: f"https://pf.kakao.com/{m[1]}"),
+    ("kakao", re.compile(r"https?://plus\.kakao\.com/home/(@?[^\s\"'<>/?#]+)", re.I),
+     lambda m: f"https://plus.kakao.com/home/{urllib.parse.quote(urllib.parse.unquote(m[1]), safe='@')}"),
     ("kakao", re.compile(r"https?://open\.kakao\.com/o/([A-Za-z0-9]+)", re.I), lambda m: f"https://open.kakao.com/o/{m[1]}"),
     ("whatsapp", re.compile(r"https?://(?:wa\.me/|(?:api|web)\.whatsapp\.com/send/?\?(?:[^\"'\s<>]*?&(?:amp;)?)?phone=)\+?(\d{8,15})", re.I),
-     lambda m: f"https://wa.me/{m[1]}"),
+     lambda m: f"https://wa.me/{re.sub(r'^820', '82', m[1])}"),  # +82 뒤 국내 0 이 남은 번호는 열리지 않는다
     ("line", re.compile(r"https?://(lin\.ee/[A-Za-z0-9]+|line\.me/R/ti/p/[%@~\w.-]+|line\.me/ti/p/[%@~\w.-]+|page\.line\.me/[@%\w.-]+)", re.I),
      lambda m: "https://" + m[1]),
     ("instagram", re.compile(r"https?://(?:www\.)?instagram\.com/([A-Za-z0-9_.]{2,30})(?![A-Za-z0-9_.])", re.I),
@@ -138,8 +143,14 @@ def _inflate(raw: bytes, encoding: str) -> bytes:
 
 def _http_get(url: str) -> tuple[int, str, str]:
     """(HTTP 상태, 최종 주소, HTML). 연결 실패는 상태 0. 압축 전송을 받는다 (느린 회선에서 받는 양을 줄인다)."""
+    try:  # 한글 도메인·주소 (www.병원.com) 은 punycode·퍼센트 인코딩으로
+        u = urllib.parse.urlsplit(url)
+        url = urllib.parse.urlunsplit((u.scheme, u.netloc.encode("idna").decode(), urllib.parse.quote(u.path, safe="/%:@!$&'()*+,;=~"),
+                                       urllib.parse.quote(u.query, safe="=&%/:?@!$'()*+,;~"), ""))
+    except (UnicodeError, ValueError):
+        return 0, url, ""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.8",
-                                               "Accept-Language": "en,ko;q=0.8", "Accept-Encoding": "gzip, deflate"})
+                                               "Accept-Language": "ko,en;q=0.8", "Accept-Encoding": "gzip, deflate"})
     try:
         with urllib.request.urlopen(req, timeout=25) as resp:
             raw = _inflate(resp.read(MAX_BYTES), (resp.headers.get("Content-Encoding") or "").strip().lower())
@@ -656,7 +667,8 @@ def _follow(internal: list[tuple[str, str]], home: str) -> list[tuple[str, str]]
             path = urllib.parse.unquote(urllib.parse.urlparse(href).path + "?" + urllib.parse.urlparse(href).query)
             if (href.rstrip("/") != home.rstrip("/") and href not in (h for h, _ in picked)
                     and not re.search(r"\.(pdf|jpe?g|png|gif|zip|hwp|docx?)$", href, re.I)
-                    and (words.search(text) or words.search(path))):
+                    and (words.search(text) or words.search(path))
+                    and (words is FOREIGN_WORDS or not NOT_CONTACT.search(text + " " + path))):  # 가맹·모델 문의로 자리를 쓰지 않게
                 picked.append((href, text))
     return picked
 
@@ -700,7 +712,9 @@ def collect_site(url: str, terms: dict[str, list[str]] | None = None) -> dict:
         for c in info["channels"]:
             if c["url"] not in channels or (c["role"] == "booking" and channels[c["url"]]["role"] == "consult"):
                 channels[c["url"]] = c
-        if i and info["form"]:  # 입력 칸이 있는 같은 사이트 페이지 = 자체 예약·상담 폼
+        link = urllib.parse.unquote(" ".join([urllib.parse.urlparse(purl).path, info.get("link_text", "")]))
+        if (i and info["form"] and (BOOK_WORDS.search(link) or CONSULT_WORDS.search(link))  # 예약·상담 링크로 간 입력 칸 있는 페이지
+                and not NOT_CONTACT.search(link) and not ERROR_TITLE.search(info["title"])):
             words = " ".join([purl, info.get("link_text", ""), info["title"]])
             kind = "site_booking" if BOOK_WORDS.search(urllib.parse.unquote(words)) else "site_form"
             channels.setdefault(purl, {"type": kind, "url": purl, "role": "booking" if kind == "site_booking" else "consult",
@@ -1151,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "sample":
         path = sample(args.seed)
         data = load_json(path)
-        print(f"{path.name}: 표본 {len(data['items'])}곳 (시드 {data['seed']}) — python -m pipeline.clinic_contacts verify")
+        print(f"{path.name}: 표본 {len(data['items'])}곳 (시드 {data['seed']}) - python -m pipeline.clinic_contacts verify")
     elif args.action == "mark":
         if not (args.ref and args.result):
             parser.error("verify mark <번호> ok|bad [메모]")

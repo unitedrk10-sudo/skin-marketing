@@ -22,7 +22,7 @@ procedures:
   pdrn_exosome:     {name: "PDRN / exosome", group: skin_booster, demand: 4, keywords: [pdrn, exosome], site_terms: [엑소좀, pdrn, exosome]}
   botox:            {name: "Botulinum toxin", group: injectable, demand: 4, keywords: [botox, botulinum, toxin, jaw reduction, masseter], site_terms: [보톡스, 보툴리눔, 사각턱 보톡스, botox]}
   filler:           {name: "Dermal fillers", group: injectable, demand: 3, keywords: [filler], site_terms: [필러, filler]}
-  ulthera:          {name: "Ultherapy / HIFU", group: lifting, demand: 4, keywords: [ulthera, ultherapy, hifu], site_terms: [울쎄라, 울세라, 하이푸, ulthera, ultherapy, hifu]}
+  ulthera:          {name: "Ultherapy / HIFU", group: lifting, demand: 4, keywords: [ulthera, ultherapy, hifu], site_terms: [울쎄라, 울세라, ulthera, ultherapy]}  # 하이푸·HIFU 는 산부인과 근종 치료에도 써서 미용 근거에서 뺀다
   shurink:          {name: "Shurink", group: lifting, demand: 3, keywords: [shurink, shrink universe], site_terms: [슈링크, shurink]}
   thermage_rf:      {name: "Thermage / monopolar RF", group: lifting, demand: 5, keywords: [thermage, onda, monopolar], site_terms: [써마지, 온다리프팅, 온다 리프팅, thermage]}
   rf_microneedling: {name: "RF microneedling", group: lifting, demand: 3, keywords: [potenza, microneedling, sylfirm, genius rf], site_terms: [포텐자, 실펌, potenza, sylfirm]}
