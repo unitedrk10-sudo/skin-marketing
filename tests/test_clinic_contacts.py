@@ -178,6 +178,30 @@ def test_channel_url_fixes_from_sample_check():
         "kakao", "https://plus.kakao.com/home/@%EC%9E%AC%EC%8B%9C%EC%95%84")
 
 
+def test_second_sample_fixes():
+    assert cc.host_of("http://www.피부과.com") == "피부과.com".encode("idna").decode()       # 넘어간 punycode 주소와 같은 사이트
+    assert cc._role("kakao", "네이버 예약 감마피부과의원") == "consult"                        # 옆 글자가 네이버 예약
+    assert cc._role("kakao", "카카오톡 예약") == "booking"
+    page = '<script>var d = {"html":"<a href=\\"https:\\/\\/www.instagram.com\\/alpha_skin\\/\\">"};</script>'
+    found = cc.analyze_page(page, "https://alpha.example", "alpha.example", {})["channels"]
+    assert [(c["type"], c["url"]) for c in found] == [("instagram", "https://www.instagram.com/alpha_skin/")]
+
+
+def test_booking_link_shared_with_another_institution_is_dropped():
+    nb = ("naver_booking", "https://booking.naver.com/booking/13/bizes/9", "booking")
+    kakao = ("kakao", "https://pf.kakao.com/_chain", "consult")
+    entries = {"M-1": _entry("M-1", "Nova Clinic Busan", [nb, kakao], site="https://nova.example"),
+               "M-2": _entry("M-2", "Nova Clinic Daegu", [nb, kakao], site="https://nova.example")}
+    entries["M-3"] = _entry("M-3", "Nova Clinic Busan", [nb], site="https://nova.example")
+    entries["M-3"]["hira"]["id"] = entries["M-1"]["hira"]["id"]                    # 같은 기관의 등록 두 건
+    d = cc.annotate(entries, hashes=set())
+    assert [c["type"] for c in d["M-1"]["channels"]] == ["kakao"]                    # 다른 지점과 같은 예약 링크는 뺀다
+    assert [c["type"] for c in d["M-2"]["channels"]] == ["kakao"]                    # 체인 공통 상담 채널은 둔다
+    old = _entry("M-9", "Rho", [("kakao", "https://pf.kakao.com/_rho", "booking")])
+    old["site"]["channels"][0]["context"] = "네이버 예약"
+    assert cc.annotate({"M-9": old}, hashes=set())["M-9"]["channels"][0]["role"] == "consult"   # 예전 수집분도
+
+
 def test_korean_domain_is_requested_as_punycode(monkeypatch):
     seen = []
 

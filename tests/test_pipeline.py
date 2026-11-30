@@ -2096,6 +2096,9 @@ def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
     assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
     assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out
     assert site_mod.registry_month("10. 2026") == "October 2026" and site_mod.registry_month("") == "-"
+    assert "<p>Every clinic in" in out and "so far" not in out
+    part = site_mod.render_clinics_page(cfg, {**data, "eligible": 5})                      # 검증 통과 층만 나오는 동안
+    assert "<p>Every clinic" not in part and "2 of 5 so far" in part
     assert "/cdn-cgi/trace" in out and "We do not book, arrange or receive any information" in out
     assert f"{site_mod.CLINICS_PATH}" in site_mod.render_sitemap(cfg, [])
     assert "/clinics/" not in site_mod.render_sitemap({**cfg, "clinic_contacts": False}, [])

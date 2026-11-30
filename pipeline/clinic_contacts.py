@@ -66,6 +66,8 @@ MESSENGERS = {"kakao", "whatsapp", "line"}
 ACCOUNT_HOSTS = {"blog.naver.com", "instagram.com", "facebook.com", "youtube.com", "linktr.ee", "x.com", "twitter.com", "litt.ly"}
 IG_RESERVED = {"p", "reel", "reels", "explore", "accounts", "stories", "tv", "direct", "about", "developer", "legal", "share"}
 BOOK_WORDS = re.compile(r"예약|reserv|booking|\bbook\b|appointment|预约|預約|予約", re.I)
+NAVER_ONLY = re.compile(r"네이버|naver", re.I)
+MESSENGER_WORDS = re.compile(r"카카오|카톡|kakao|talk|whats\s*app|왓츠앱|line|라인", re.I)
 CONSULT_WORDS = re.compile(r"상담|문의|consult|inquir|enquir|contact|counsel|咨询|諮詢|相談|問い合わせ", re.I)
 FOREIGN_WORDS = re.compile(r"english|global|international|foreign|외국인|국제", re.I)
 LANG_PATH = re.compile(r"/(en|eng|english|cn|zh|chn|chinese|jp|ja|jpn|japanese|ru|rus|th|vn|vi|global|intl)(?:/|$|[._?#])", re.I)
@@ -205,8 +207,9 @@ def phone_link(raw: str) -> tuple[str, str] | None:
 def host_of(url: str) -> str:
     u = url if "://" in url else "http://" + url
     try:
-        return re.sub(r"^(?:www|m)\.", "", (urllib.parse.urlparse(u).hostname or "").lower())
-    except ValueError:  # 깨진 주소 (예: 잘못된 IPv6 표기)
+        h = re.sub(r"^(?:www|m)\.", "", (urllib.parse.urlparse(u).hostname or "").lower())
+        return h.encode("idna").decode() if h and not h.isascii() else h  # 한글 도메인 = 넘어간 punycode 주소와 같은 곳
+    except (ValueError, UnicodeError):  # 깨진 주소 (예: 잘못된 IPv6 표기)
         return ""
 
 
@@ -519,6 +522,8 @@ def _role(kind: str, context: str) -> str:
         return "booking"
     if kind in ("instagram", "wechat"):
         return "sns"
+    if kind in MESSENGERS and NAVER_ONLY.search(context or "") and not MESSENGER_WORDS.search(context or ""):
+        return "consult"  # 옆의 '네이버 예약' 글자를 앱 대화 예약으로 읽지 않는다
     return "booking" if BOOK_WORDS.search(context or "") else "consult"   # 애매하면 상담 (과장하지 않는 쪽)
 
 
@@ -636,7 +641,7 @@ def analyze_page(page: str, url: str, home_host: str, terms: dict[str, list[str]
     for u, context in p.attr_links:
         add(u, context, "attr")
     for kind, pattern, _ in CHANNEL_URLS:  # 스크립트 안 주소 (떠 있는 상담 버튼 등) — 글자가 없으니 상담으로
-        for m in pattern.finditer(page):
+        for m in pattern.finditer(page.replace("\\/", "/")):  # JSON 안의 이스케이프된 주소 (https:\/\/...)
             if (c := classify(m[0])) and c[1] not in found:
                 add(m[0], "", "script")
     text = " ".join(p.text) + " " + " ".join(t for _, t in internal)  # 외부 링크 글자·그림 설명(배너)은 세지 않는다
@@ -846,6 +851,10 @@ def _same_brand(a: dict, b: dict) -> bool:
     return bool((sa and sa == sb) or (wa and wa == wb))
 
 
+def _hira_id(e: dict) -> str | None:
+    return (e.get("hira") or {}).get("id") if e["match"]["status"] == "certain" else None
+
+
 def annotate(entries: dict[str, dict], hashes: set[str] | None = None) -> dict[str, dict]:
     """기관마다 포함 근거·표시 채널·플래그·층 (저장하지 않고 매번 계산)."""
     if hashes is None:
@@ -882,12 +891,18 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
                 flags.add("chain")
         return bool(others)
 
+    me = (e.get("hira") or {}).get("id") if m["status"] == "certain" else None
     channels = []
     for c in (site or {}).get("channels", []):
         if c["type"] == "whatsapp" and _h("p:" + norm_phone(c["url"].rsplit("/", 1)[-1])) in hashes:
             flags.add("facilitator")
             continue
-        shared("u:" + c["url"])
+        if shared("u:" + c["url"]) and c["role"] == "booking" and any(
+                not me or _hira_id(entries[o]) != me for o in users["u:" + c["url"]] - {no}):
+            continue  # 다른 기관(다른 지점)과 같은 예약 링크 — 어느 지점 예약인지 모른다
+        ctx = c.get("context", "")
+        if c["role"] == "booking" and c["type"] in MESSENGERS and NAVER_ONLY.search(ctx) and not MESSENGER_WORDS.search(ctx):
+            c = {**c, "role": "consult"}  # 예전 수집분도 같은 규칙으로
         channels.append(c)
     app = [c for c in channels if c["role"] in ("booking", "consult")]
     sns = [c for c in channels if c["role"] == "sns"]
@@ -1097,6 +1112,7 @@ def public() -> dict:
                     "website": website_for(e)})
     out.sort(key=lambda x: (x["name_en"].casefold(), x["no"]))
     data = {"list": out, "by_hira": {x["hira_id"]: x for x in out if x["hira_id"]},
+            "eligible": sum(d["included"] for d in derived.values()),  # 기준에 맞는 기관 (검증 통과 전 층 포함)
             "as_of": (load_json(registry_file()).get("as_of", "") if registry_file().exists() else "")}
     _cache.update(stamp=stamp, data=data)
     return data

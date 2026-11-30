@@ -919,11 +919,12 @@ def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = Non
     title = "Dermatology and Aesthetic Clinics Registered for International Patients"
     summary = (f"{len(rows)} clinics in Korea's official registry of medical institutions for international patients with a dermatology "
                f"or plastic surgery department, or aesthetic treatments listed on their own websites. Alphabetical; not a recommendation.")
+    partial = len(rows) < data.get("eligible", 0)  # 검증을 통과한 층만 나오는 동안 "Every" 라고 쓰지 않는다
     body = f"""<div class="page"><h1>{esc(title)}</h1>
-<p>Every clinic in the Korean government's <a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">Medical Korea registry</a>
-of medical institutions for international patients (as of {esc(registry_month(data["as_of"]))}) that has a dermatology or plastic surgery
-department in Korea's public health-insurance data (HIRA), or that lists at least two aesthetic treatments on its own website.
-The order is alphabetical by registered English name and never changes for payment. We do not recommend, rank or review clinics.
+<p>{"Clinics" if partial else "Every clinic"} in the Korean government's <a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">Medical Korea registry</a>
+of medical institutions for international patients (as of {esc(registry_month(data["as_of"]))}) that {"have" if partial else "has"} a dermatology or plastic surgery
+department in Korea's public health-insurance data (HIRA), or that {"list" if partial else "lists"} at least two aesthetic treatments on {"their" if partial else "its"} own website.
+{f"We add clinics group by group as sample checks of the collected contact links pass: {len(rows)} of {data['eligible']} so far. " if partial else ""}The order is alphabetical by registered English name and never changes for payment. We do not recommend, rank or review clinics.
 "Advertiser" marks clinics that pay us for labeled ads; it changes nothing else.</p>
 <p>Booking and contact links are the ones each clinic publishes on its own official website, or the international desk listed in the
 registry. <strong>{esc(CONTACT_NOTE)}</strong> Check a clinic's registration on the official registry before you go.</p>
