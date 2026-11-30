@@ -18,7 +18,7 @@ import argparse
 import urllib.parse
 from datetime import date
 
-from pipeline import llm
+from pipeline import llm, web
 from pipeline.common import content_dir, get_logger, load_json, load_yaml, run_cli, save_json
 
 log = get_logger("citation_check")
@@ -73,7 +73,7 @@ def _summary(rs: list[dict]) -> dict:
 
 
 def check(limit: int | None = None, engines: list[str] | None = None) -> dict:
-    """{date, total, measured, cited, groups, results: [{q, engine, measured, cited, sources}], engines, skipped} — 저장까지.
+    """{date, total, measured, cited, groups, results: [{q, engine, measured, cited, sources, urls}], engines, skipped} — 저장까지.
     맨 위 숫자·groups 는 기준 엔진(Gemini)만. 출처가 없으면 인용 여부를 알 수 없으므로 '측정 실패' 로 따로 센다."""
     site = domain()
     results, skipped = [], {}
@@ -94,8 +94,10 @@ def check(limit: int | None = None, engines: list[str] | None = None) -> dict:
                      for u in res.grounding_urls]  # 검색 연동 리디렉션 주소는 title 에 실제 도메인이 온다
             hosts = [h for h in hosts if h]
             cited = bool(site) and (any(site in h for h in hosts) or site in res.text.lower())
+            # 인용된 페이지 주소 그대로 (2026-11-30) — 어느 페이지가 왜 인용됐는지 열어 보려고. 검색 연동 리디렉션은 실제 주소로
+            urls = [u for g in res.grounding_urls if (u := web.source_url(g["url"]))]
             results.append({"q": q, "group": group, "engine": name, "measured": bool(hosts) or cited, "cited": cited,
-                            "sources": list(dict.fromkeys(hosts))[:8]})
+                            "sources": list(dict.fromkeys(hosts))[:8], "urls": list(dict.fromkeys(urls))[:8]})
     base = [r for r in results if r["engine"] == ENGINES[0][0]]
     general = [r for r in base if r["group"] == "general"]  # 맨 위 숫자는 예전과 같은 일반 질문만 (추이 비교)
     out = {"date": date.today().isoformat(), **_summary(general), "results": results,
