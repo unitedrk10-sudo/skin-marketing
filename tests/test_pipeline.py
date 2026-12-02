@@ -2501,6 +2501,7 @@ def test_weekly_summary_shows_change_from_the_week_before(env, monkeypatch):
     later = date(2026, 11, 22)
     assert report_mod.change(report_mod.with_history(report_mod.headline(data, links, later), later)["threads_views"]) == "310 → 250 (−60)"
     assert report_mod.change((0, 1), plus=True) == "+0 → +1"
+    assert "threads_views" not in report_mod.headline(data, links, date(2026, 12, 6))  # text_social.until 뒤엔 Threads 줄 없음
 
     bots = {**data, "rows": [row(x, "2026-10-01", 30, 5) for x in "abcdef"]}      # 글이 전부 같이 움직인 주
     assert "절반 이하" in trend.bot_suspect(bots)

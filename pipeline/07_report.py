@@ -179,6 +179,8 @@ def headline(trend_data: dict | None, links: tuple[dict, dict] | None, today: da
 
     def from_threads():
         from pipeline import social
+        if not social.active(today):  # 2026-12-01 Threads 종료 (text_social.until) — 끝난 채널 숫자는 요약에 안 낸다
+            return {}
         return {"threads_views": (None, social.threads_reactions(7).get("views", 0))}
 
     def from_ai():
@@ -307,8 +309,9 @@ def extras(trend_data: dict | None = None, links: tuple[dict, dict] | None = Non
         log.warning("구매 링크 집계 실패: %s", e)
     try:
         from pipeline import social
-        lines += social.reaction_lines(7)  # Threads·X 반응 수
-        lines += social.experiment_lines()  # 공유 실험 글 vs 기존 글
+        if social.active():  # 2026-12-01 Threads 종료 (text_social.until)
+            lines += social.reaction_lines(7)  # Threads·X 반응 수
+            lines += social.experiment_lines()  # 공유 실험 글 vs 기존 글
     except Exception as e:  # noqa: BLE001
         log.warning("SNS 반응 집계 실패: %s", e)
     try:
