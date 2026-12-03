@@ -23,6 +23,7 @@ from pipeline.common import (
     STATES,
     content_dir,
     draft_dirs,
+    find_draft,
     get_logger,
     iso_week,
     load_draft,
@@ -366,10 +367,30 @@ def by_day(topics: list[dict]) -> list[dict]:
     return sorted(topics, key=lambda t: (order.get(group_of(t), len(order)), -t.get("demand", {}).get("score", 0)))
 
 
+def booked(week: str) -> dict[str, tuple[date, str]]:
+    """그 주 게시일에 이미 배정된 글 {요일 한글: (날짜, 제목)} — 앞 주 글이 밀려 온 칸 (2026-12-03 운영자 요청)."""
+    f = importlib.import_module("pipeline.site").schedule_file()
+    if not f.exists():
+        return {}
+    start, end = week_range(week)
+    out = {}
+    for draft_id, slot in load_json(f).items():
+        day = date.fromisoformat(slot["date"])
+        if start <= day <= end:
+            try:
+                title = load_draft(find_draft(draft_id)[1]).get("blog", {}).get("title") or draft_id
+            except FileNotFoundError:
+                title = draft_id
+            out[DAY_KO[list(DAY_KO)[day.weekday()]]] = (day, title)
+    return out
+
+
 def telegram_message(week: str, topics: list[dict]) -> str:
-    """요일마다 후보 2개 중 하나를 고르는 형식 (2026-11-26). 번호는 저장된 목록 순서 그대로."""
+    """요일마다 후보 2개 중 하나를 고르는 형식 (2026-11-26). 번호는 저장된 목록 순서 그대로.
+    이미 글이 배정된 요일은 그 글을 보여 주고 고르지 않아도 된다고 알린다 (2026-12-03)."""
     days = {g: d for d, g in day_slots()}
-    firsts = list(dict.fromkeys(group_of(t) for t in topics))
+    filled = booked(week)
+    firsts = [g for g in dict.fromkeys(group_of(t) for t in topics) if days.get(g) not in filled]
     example = ",".join(str(next(n for n, x in enumerate(topics, 1) if group_of(x) == g)) for g in firsts)
     lines = [f"[{week} 주제 후보 {len(topics)}건] 요일마다 하나씩 번호로 골라주세요 (예: {example})"]
     head = None
@@ -381,6 +402,9 @@ def telegram_message(week: str, topics: list[dict]) -> str:
             label = f"{days[g]}요일 · {GROUP_KO.get(g, g)}" if g in days else "요일 칸 없음"
             pick = f"{' / '.join(map(str, nums))} 중 하나" if len(nums) > 1 else f"{nums[0]}번 (후보 1개)"
             lines.append(f"\n📅 {label} — {pick}")
+            if days.get(g) in filled:
+                day, title = filled[days[g]]
+                lines.append(f"   ✅ {day.month}/{day.day} 이미 배정: {title} — 이 요일은 고르지 않아도 됩니다 (고르면 그다음 빈 {days[g]}요일로)")
         price = (" 💲가격" if t["has_price"] else "") + (" 📚원출처 있음" if t.get("answered_elsewhere") else "")
         d = t.get("demand")
         shown = d["score"] - PIN_BONUS if d and d.get("pinned") else (d or {}).get("score", 0)  # 지정 가산점은 순서용 — 수요 표시에선 뺀다
