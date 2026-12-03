@@ -1842,9 +1842,9 @@ def test_seed_wave_bonus_follows_the_topic_after_filtering(env):
 
 
 def test_seed_pinned_week_goes_first(env):
-    # 운영자가 week 를 적은 seed 는 그 주에만 유형 쿼터 맨 앞 (2026-11-26: 보톡스 + 간판·전문의 → 2026-W50)
+    # 운영자가 week 를 적은 seed 는 그 주에만 유형 쿼터 맨 앞 (2026-11-26: 보톡스 + 간판·전문의, 12-03: 리투오 → 2026-W50)
     pinned = [s["id"] for s in common.load_yaml("seed_topics.yaml")["topics"] if s.get("week") == "2026-W50"]
-    assert set(pinned) == {"botox-in-korea", "checking-a-doctor"}
+    assert set(pinned) == {"botox-in-korea", "checking-a-doctor", "re2o-explained"}
     week = topics_mod.from_seed("2026-W50", 8)
     ids = [t["seed_id"] for t in week["topics"]]
     assert set(pinned) <= set(ids) and set(ids[:len(pinned)]) == set(pinned)
