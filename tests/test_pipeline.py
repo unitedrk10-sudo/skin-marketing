@@ -5104,6 +5104,12 @@ def test_topic_message_groups_candidates_by_weekday(env):
     assert "(예: 1,3,5,7)" in msg
     one = topics_mod.telegram_message("2026-W50", [t for t in topics if topics_mod.group_of(t) != "skincare"] + topics[-1:])
     assert "7번 (후보 1개)" in one
+    # 2026-12-03: 앞 주 글이 밀려 와 이미 찬 요일은 그 글을 보여 주고 예시 번호에서 뺀다
+    common.save_json(site_mod.schedule_file(), {"2026-W49-02-x": {"date": "2026-12-07", "at": "2026-12-07T07:00:00+09:00"},
+                                                "2026-W49-03-y": {"date": "2026-12-01", "at": "2026-12-01T07:00:00+09:00"}})
+    msg = topics_mod.telegram_message("2026-W50", topics)
+    assert "✅ 12/7 이미 배정: 2026-W49-02-x — 이 요일은 고르지 않아도 됩니다" in msg and "(예: 3,5,7)" in msg
+    assert msg.count("이미 배정") == 1                                              # 다른 주 글은 안 나온다
 
 
 
