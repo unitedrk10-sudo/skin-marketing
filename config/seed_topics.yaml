@@ -166,13 +166,18 @@ topics:
   - id: re2o-explained
     wave: 2
     axis: procedure
+    week: 2026-W50     # 2026-12-03 운영자 지정 — "지방층에 넣어도 되나" 질문이 한국 SNS 에서 불안을 키운 주
     title: "Re2O explained: the ECM skin booster made from donated human tissue"
-    angle: "What Re2O is (micronized acellular human dermal matrix, hADM/ECM), how it differs from PN and PDLLA boosters, what it is used for, evidence status and questions to ask."
+    angle: "What Re2O is (micronized acellular human dermal matrix, hADM/ECM), how it differs from PN and PDLLA boosters, what it is used for, evidence status and questions to ask. Answer the question patients are asking in Korea: injection depth varies by device and goal (dermis vs. deeper subdermal/fat layer by cannula) — is it a problem that it goes below the dermis? Explain that subcutaneous fat also contains collagen and that acellular dermal matrix has long been used in reconstruction across tissue layers, only as far as sources say; state plainly what long-term evidence does not yet exist and what to ask the doctor (which layer, which device, why)."
     why_now: "New Korean ECM-based skin booster (L&C Bio) expanding abroad in 2026 (Myanmar, Thailand); foreigners will see it on menus."
     keywords: [re2o skin booster, ecm skin booster, hadm skin booster korea, 리투오]
     hook: "A skin booster made from donated human tissue?"
     has_price: false
-    sources:
+    sources:  # 2026-12-03 주장 검증에 쓴 원출처 (임상시험·지방 조직 콜라겐 리뷰·ADM 재건 리뷰·규제 보도)
+      - https://pmc.ncbi.nlm.nih.gov/articles/PMC12985180/
+      - https://pmc.ncbi.nlm.nih.gov/articles/PMC10216475/
+      - https://pmc.ncbi.nlm.nih.gov/articles/PMC11235262/
+      - https://www.ajunews.com/view/20260429135142945
       - http://www.lncbio.co.kr/bbs/board.php?bo_table=products1&wr_id=14
   - id: seoul-3day-low-downtime
     wave: 2
