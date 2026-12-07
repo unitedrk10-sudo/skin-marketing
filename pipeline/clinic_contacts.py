@@ -1109,6 +1109,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
     for c in found:
         if c["type"] in many:
             continue
+        if "blog_only" in flags and c["role"] == "sns" and c.get("how") != "registry":
+            continue  # 유튜브·블로그가 홈페이지인 곳의 인스타는 원장 개인 계정인 경우가 있었다 (2026-12-08 표본) — 앱 채널만 쓴다
         if c["type"] in ("site_booking", "site_form") and NOT_CONTACT.search(
                 urllib.parse.unquote(urllib.parse.urlparse(c["url"]).path) + " " + c.get("context", "")):
             continue  # 예전 수집분에도 같은 제외 규칙 (칼럼·가맹 문의 등)  # 지점이 여럿인 사이트 — 네이버 예약·카카오가 여러 개면 어느 것이 이 지점 것인지 모른다
