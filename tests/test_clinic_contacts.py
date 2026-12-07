@@ -391,6 +391,31 @@ def test_korean_registry_matches_get_their_own_stratum_and_sample(cdir):
     assert cc.verify_state()["strata"].keys() == {"match_ko"}
 
 
+def test_naver_local_search_finds_homepage_only_on_same_name_and_address(cdir, monkeypatch):
+    monkeypatch.setenv("NAVER_CLIENT_ID", "x")
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", "y")
+    hira = {"name": "가람성형외과의원", "addr": "서울특별시 강남구 압구정로 338, 3층 (신사동)", "sido": "서울", "district": "강남구 신사동"}
+    items = [{"title": "<b>가람</b>피부과", "roadAddress": "서울특별시 강남구 압구정로 338", "link": "https://other.example"},  # 같은 건물 다른 병원
+             {"title": "<b>가람성형외과</b>", "roadAddress": "서울특별시 강남구 압구정로 340", "link": "https://wrong.example"},  # 다른 주소
+             {"title": "<b>가람성형외과</b>", "roadAddress": "서울특별시 강남구 압구정로 338", "link": "https://www.instagram.com/garam/"},
+             {"title": "<b>가람성형외과</b>", "roadAddress": "서울특별시 강남구 압구정로 338", "link": "https://m.place.naver.com/hospital/1"},
+             {"title": "<b>가람성형외과</b>", "roadAddress": "서울특별시 강남구 압구정로 338 3층", "link": "https://garam.example"}]
+    asked = []
+    monkeypatch.setattr(cc, "_naver_search", lambda q: asked.append(q) or items)
+    assert cc.naver_site(hira) == "https://garam.example" and asked == ["가람성형외과의원 강남구"]
+    e = _entry("M-001", "Garam", site="")
+    e["hira"] = {**e["hira"], **hira, "url": ""}
+    entries = {"M-001": e, "M-002": _entry("M-002", "Has Site", [("kakao", "https://pf.kakao.com/_h", "consult")])}
+    _save(entries)
+    assert cc.naver_sites() == {"found": 1}                                       # 홈페이지를 아는 곳은 묻지 않는다
+    saved = cc.load_entries()["M-001"]
+    assert saved["naver"]["url"] == "https://garam.example" and "checked_at" not in saved   # 다음 collect 가 읽는다
+    assert cc.website_for(saved) == "https://garam.example" and cc.naver_sites() == {}      # 30일 안에는 다시 묻지 않는다
+    saved["site"] = {"url": "https://garam.example", "status": "ok", "flags": [], "procedures": {},
+                     "channels": [{"type": "kakao", "url": "https://pf.kakao.com/_g", "role": "consult", "found_on": "x", "how": "link"}]}
+    assert cc.annotate({"M-001": saved}, hashes=set())["M-001"]["stratum"] == "naver_site"   # 따로 검증
+
+
 def test_wilson_upper_bound():
     assert cc.wilson_upper(0, 30) == pytest.approx(0.1135, abs=1e-3)   # 오류 0 이어도 30개면 상한 약 11%
     assert cc.wilson_upper(1, 30) > cc.MAX_ERROR
