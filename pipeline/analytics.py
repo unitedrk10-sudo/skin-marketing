@@ -24,11 +24,14 @@ from pipeline.common import ROOT, get_logger, load_yaml, run_cli
 log = get_logger("analytics")
 
 KIND_LABEL = {"registry": "의도(등록기관 목록)", "sponsor": "도착(스폰서 병원)", "pilot": "도착(파일럿 병원)",
-              "clinic": "도착(주변 병원 목록)", "affiliate": "제휴(올리브영 구매 링크)", "other": "기타 링크"}
+              "clinic": "도착(주변 병원 목록)", "clinic_contact": "연락 채널(등록 기관 공식 채널)",
+              "affiliate": "제휴(올리브영 구매 링크)", "other": "기타 링크"}
+# 등록 기관 공식 채널(clinic_contact, 2026-11-30)은 채널 종류·지역 합산으로만 낸다 — 병원 이름을 링크 정보에 넣지 않으므로
+# 병원별 영업 자료(clinic_clicks)에도 들어가지 않는다 (docs/clinic-contact-links-plan.md 2장 4).
 # 주변 병원 목록(clinic)은 병원마다 링크가 있지만 리포트·CSV 에는 병원명 없이 글·지역·시술 단위 합산으로만 낸다.
 # 병원별 수치는 `clinics` 명령의 별도 파일로만 낸다 (2026-11-10 운영자 결정: 광고 영업 자료로 사용 — clinic_clicks).
 CSV_FIELDS = ["day", "week", "code", "kind", "contract", "sponsor_id", "draft_id", "slug", "title", "axis", "procedures", "attractions",
-              "source", "country", "clicks", "unique_visitors"]
+              "source", "country", "clicks", "unique_visitors", "channel"]
 
 
 def reports_dir() -> Path:
@@ -87,7 +90,8 @@ def enrich(rows: list[dict], links: dict[str, dict], procedures: dict[str, dict]
                     "attractions": meta.get("attraction") or  # 병원 목록 링크는 그 정류장(관광지)으로 정확히
                                    "|".join(tag(meta, attractions if attractions is not None else load_catalog("attractions"))),
                     "source": r["source"], "country": r.get("country") or "XX",
-                    "clicks": int(r["clicks"]), "unique_visitors": int(r.get("unique_visitors") or 0)})
+                    "clicks": int(r["clicks"]), "unique_visitors": int(r.get("unique_visitors") or 0),
+                    "channel": meta.get("channel", "")})
     return out
 
 
@@ -96,7 +100,7 @@ def published_counts(links: dict[str, dict], end: date) -> Counter:
     counts = Counter()
     clinic_posts = set()
     for v in links.values():
-        if v.get("placement") == "route_ad":
+        if v.get("placement") in ("route_ad", "clinic_contact"):
             continue  # 코스 광고 카드는 글이 아니라 자리 — 글당 평균 분모에서 뺀다 (클릭은 도착으로 센다)
         if not v.get("kind") or (v.get("date") or "0000")[:10] > end.isoformat():
             continue
@@ -115,8 +119,11 @@ def analyze(rows: list[dict], links: dict[str, dict], procedures: dict[str, dict
     by_post = defaultdict(lambda: {"clicks": 0, "unique": 0})
     by_source, by_country = defaultdict(Counter), Counter()
     by_week = defaultdict(Counter)
+    by_channel = Counter()
     for r in rows:
         kinds[r["kind"]] += r["clicks"]
+        if r["kind"] == "clinic_contact":
+            by_channel[r.get("channel") or "other"] += r["clicks"]
         for pid in r["procedures"].split("|"):
             by_proc[pid][r["kind"]] += r["clicks"]
         for aid in (r.get("attractions") or "other").split("|"):
@@ -142,6 +149,7 @@ def analyze(rows: list[dict], links: dict[str, dict], procedures: dict[str, dict
         "by_source": sorted(by_source.items(), key=lambda x: -_sum(x[1])),
         "by_country": by_country.most_common(20),
         "by_week": sorted(by_week.items()),
+        "by_channel": by_channel.most_common(),
     }
 
 
@@ -169,6 +177,7 @@ def render(result: dict, start: date, end: date) -> str:
              f"| 도착: 스폰서 병원 사이트 | {k['sponsor']} |",
              f"| 도착: 파일럿 병원 사이트 | {k['pilot']} |",
              f"| 도착: 주변 병원 목록 → 병원 사이트 (전체 병원 합산) | {k['clinic']} |",
+             f"| 연락 채널: 등록 기관 공식 예약·상담 채널 (채널 종류 합산) | {k['clinic_contact']} |",
              f"| AI 검색 답변(ChatGPT·Perplexity·Gemini 등)에서 넘어온 클릭 | {result['ai']} ({_pct(result['ai'], total)}) |", "",
              "## 영업 벤치마크 (글당 평균)", "| 글 종류 | 게시 글 수 | 기간 클릭 | 글당 평균 |", "|---|---|---|---|"]
     for kind in ("registry", "sponsor", "pilot", "clinic"):
@@ -190,6 +199,9 @@ def render(result: dict, start: date, end: date) -> str:
     lines += ["", "## 채널별", "| 채널 | 의도 | 도착 | 합계 | 비율 |", "|---|---|---|---|---|"]
     lines += [f"| {tracker.SOURCE_LABEL.get(s, s)} | {c['registry']} | {c['sponsor'] + c['pilot'] + c['clinic']} | {_sum(c)} | {_pct(_sum(c), total)} |"
               for s, c in result["by_source"]] or ["| - | 0 | 0 | 0 | - |"]
+    if result.get("by_channel"):
+        lines += ["", "## 연락 채널 종류별 (등록 기관 전체 합산 — 병원별 수치는 내지 않는다)", "| 채널 | 클릭 |", "|---|---|"]
+        lines += [f"| {ch} | {n} |" for ch, n in result["by_channel"]]
     lines += ["", "## 국가별 (상위 20)", "| 국가 | 클릭 | 비율 |", "|---|---|---|"]
     lines += [f"| {c} | {n} | {_pct(n, total)} |" for c, n in result["by_country"]] or ["| - | 0 | - |"]
     lines += ["", "## 주별 추이", "| 주 | 의도 | 도착(스폰서) | 도착(파일럿) |", "|---|---|---|---|"]
