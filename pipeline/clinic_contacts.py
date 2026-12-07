@@ -78,6 +78,9 @@ ACCOUNT_HOSTS = {"blog.naver.com", "instagram.com", "facebook.com", "youtube.com
 IG_RESERVED = {"p", "reel", "reels", "explore", "accounts", "stories", "tv", "direct", "about", "developer", "legal", "share"}
 BOOK_WORDS = re.compile(r"예약|reserv|booking|\bbook\b|appointment|预约|預約|予約", re.I)
 FRAME_SRC = re.compile(r"""<frame\s[^>]*?src=["']([^"']+)""", re.I)
+REDIRECT = re.compile(r"""<meta[^>]+http-equiv=["']?refresh["']?[^>]*?content=["']?\s*\d+\s*;\s*url=([^"'>\s]+)|"""
+                      r"""(?:document|window|top|self)\.location(?:\.href)?\s*=\s*["']([^"']+)["']""", re.I)  # 스크립트·meta 로 넘기는 첫 화면
+KAKAO_SDK_ID = re.compile(r"""(?:plusFriendId|channelPublicId)["']?\s*[:=]\s*["'](_[A-Za-z0-9]+)["']""", re.I)  # 카카오 SDK 버튼 — 주소 없이 채널 id 만
 KAKAO_PAGE = re.compile(r"kakao|카카오|카톡", re.I)   # 카카오 채널로 넘겨 주는 자기 사이트 페이지 (kakao.html 등)
 KAKAO_PAGE_IN_SCRIPT = re.compile(r"""["']((?:https?://[^"'\s]+)?/[^"'\s]*kakao[^"'\s]*\.(?:php|html?|asp|jsp)[^"'\s]*)["']""", re.I)
 NAVER_ONLY = re.compile(r"네이버|naver", re.I)
@@ -756,6 +759,9 @@ def analyze_page(page: str, url: str, home_host: str, terms: dict[str, list[str]
         for m in pattern.finditer(page.replace("\\/", "/")):  # JSON 안의 이스케이프된 주소 (https:\/\/...)
             if (c := classify(m[0])) and c[1] not in found:
                 add(m[0], "", "script")
+    for m in KAKAO_SDK_ID.finditer(page):  # Kakao.Channel.chat({channelPublicId: '_abc'}) 같은 SDK 버튼
+        if (u := f"https://pf.kakao.com/{m[1]}") not in found:
+            add(u, "", "script")
     for m in KAKAO_PAGE_IN_SCRIPT.finditer(page):  # 버튼 스크립트가 여는 카카오 안내 페이지 (window.open(".../kakao.open.php"))
         href = urllib.parse.urljoin(url, m[1])
         if _same_site(href, home_host):
@@ -811,6 +817,14 @@ def collect_site(url: str, terms: dict[str, list[str]] | None = None) -> dict:
     if status != 200 or not page:
         out["status"] = "site_down"
         return out
+    if len(page) < 3000 and (rd := REDIRECT.search(re.sub(r"<!--.*?-->", "", page, flags=re.S))):
+        target = urllib.parse.urljoin(final, rd[1] or rd[2])   # 내용 없이 다른 주소로 넘기기만 하는 첫 화면은 한 번 따라간다
+        trp = rp if _same_site(target, home_host) else _robots(target)
+        if target.startswith(("http://", "https://")) and trp.can_fetch(USER_AGENT, target):
+            _sleep(DELAY)
+            st, fin, sub = _fetch(target)
+            if st == 200 and sub:
+                final, page, rp = fin, sub, trp
     out["final_url"] = final
     if not _same_site(final, home_host):
         out["flags"].append("redirect_offsite")

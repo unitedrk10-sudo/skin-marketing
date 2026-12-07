@@ -543,7 +543,9 @@ margin-left:3px;text-decoration:none;white-space:nowrap}
 .adcard{margin:1.2em 0;padding:.7em 1em;border:1px dashed var(--line);border-radius:4px;font-size:15px;background:var(--surface)}
 .reg{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:0 7px;font-size:12px;color:var(--muted)}
 .contacts{margin:.15em 0 .5em;font-size:14px}.cfilter{display:flex;gap:16px;flex-wrap:wrap;margin:1em 0}
-.cfilter select{font:inherit;padding:4px 8px;max-width:100%}.clist{padding-left:1.4em}.clist li{margin:.7em 0}
+.cfilter select{font:inherit;padding:4px 8px;max-width:100%}.az{display:flex;flex-wrap:wrap;gap:4px;width:100%}
+.az button{font:inherit;font-size:14px;min-width:36px;min-height:36px;padding:2px 6px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:4px;cursor:pointer}
+.az button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.clist{padding-left:1.4em}.clist li{margin:.7em 0}
 .sources{border-top:1px solid var(--line);margin-top:48px;padding-top:8px;font-size:15px}
 .sources h2{font-size:30px}.sources li{margin:.5em 0;word-break:break-word}.sources a{color:var(--ink)}
 /* 이어서 읽기 (2026-11-10, pipeline/site_links.py) — 사이트 안 글 링크만 */
@@ -810,7 +812,14 @@ def google_map_url(name: str, addr: str) -> str:
 
 
 def naver_map_url(name: str, addr: str) -> str:
-    return "https://map.naver.com/p/search/" + urllib.parse.quote(f"{name} {addr}".strip())
+    """상호 + 시·군·구만 — 층·건물명·(동)까지 붙은 전체 주소를 같이 넣으면 네이버 지도 검색이 장소를 못 찾는다."""
+    words = addr.split()
+    area = []
+    for w in words[1:]:
+        if not re.fullmatch(r"[가-힣]+[시군구]", w):
+            break
+        area.append(w)
+    return "https://map.naver.com/p/search/" + urllib.parse.quote(" ".join([name, *area]).strip())
 
 
 CONTACT_LABEL = {"naver_booking": "Naver booking", "site_booking": "booking page", "kakao": "KakaoTalk", "whatsapp": "WhatsApp",
@@ -904,20 +913,24 @@ def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = Non
         advertisers = list(sponsors.load().values())
     except sponsors.SponsorError:
         advertisers = []
-    rows, regions = [], {}
+    rows, regions, letters = [], {}, set()
     for x in data["list"]:
         r_key, d_key = re.sub(r"[^a-z]", "", x["region"].lower()), re.sub(r"[^a-z]", "", x["district"].lower())
         regions.setdefault(r_key, x["region"])
         q = (x["name_ko"], x["addr_ko"]) if x["name_ko"] else (x["name_en"], x["address"])
         ad = clinics.advertiser({"url": x.get("website", ""), "name": x["name_ko"] or x["name_en"]}, advertisers)
         where = ", ".join(v for v in (x["district"], x["region"]) if v)
-        rows.append(f'<li data-r="{r_key}" data-d="{d_key}" data-dn="{esc(x["district"])}"><strong>{esc(x["name_en"])}</strong>'
+        letter = x["name_en"][:1].upper() if x["name_en"][:1].isascii() and x["name_en"][:1].isalpha() else "#"
+        letters.add(letter)
+        rows.append(f'<li data-r="{r_key}" data-d="{d_key}" data-dn="{esc(x["district"])}" data-l="{letter}"><strong>{esc(x["name_en"])}</strong>'
                     + (f' <span lang="ko">{esc(x["name_ko"])}</span>' if x["name_ko"] else "")
                     + (' <span class="badge">Advertiser</span>' if ad else "")
                     + f'<br><span class="meta">{esc(x["type"])} · {esc(where)} · {esc("; ".join(BASIS_LABEL[b] for b in x["basis"]))} · '
                     f'<a href="{esc(naver_map_url(*q))}" rel="nofollow noopener" target="_blank">Naver Map</a> · '
                     f'<a href="{esc(google_map_url(*q))}" rel="nofollow noopener" target="_blank">Google Maps</a></span>'
                     + contact_row_html(x, urls) + "</li>")
+    az = "".join(f'<button type="button" data-l="{c}" aria-pressed="false">{"0–9" if c == "#" else c}</button>'
+                 for c in sorted(letters, key=lambda c: (c != "#", c)))
     options = "".join(f'<option value="{k}">{esc(v)}</option>' for k, v in sorted(regions.items(), key=lambda kv: kv[1].casefold()))
     title = "Dermatology and Aesthetic Clinics Registered for International Patients"
     summary = (f"{len(rows)} clinics in Korea's official registry of medical institutions for international patients with a dermatology "
@@ -932,7 +945,8 @@ department in Korea's public health-insurance data (HIRA), or that {"list" if pa
 <p>Booking and contact links are the ones each clinic publishes on its own official website, or the international desk listed in the
 registry. <strong>{esc(CONTACT_NOTE)}</strong> Check a clinic's registration on the official registry before you go.</p>
 <form class="cfilter" id="cf" hidden><label>Region <select id="cf-r"><option value="">All regions</option>{options}</select></label>
-<label>District <select id="cf-d"><option value="">All districts</option></select></label></form>
+<label>District <select id="cf-d"><option value="">All districts</option></select></label>
+<div class="az" id="cf-l" role="group" aria-label="First letter"><button type="button" data-l="" aria-pressed="true">All</button>{az}</div></form>
 <ol class="clist" id="cf-list">{"".join(rows)}</ol></div>
 <script>(function(){{var f=document.getElementById("cf"),r=document.getElementById("cf-r"),d=document.getElementById("cf-d"),
 li=[].slice.call(document.querySelectorAll("#cf-list>li"));f.hidden=false;
@@ -940,7 +954,9 @@ function opts(){{var seen={{}},list=[];li.forEach(function(e){{var k=e.getAttrib
 if(k&&!seen[k]&&(!r.value||e.getAttribute("data-r")===r.value)){{seen[k]=1;list.push([e.getAttribute("data-dn"),k])}}}});
 list.sort();d.innerHTML='<option value="">All districts</option>';list.forEach(function(x){{var o=document.createElement("option");
 o.value=x[1];o.textContent=x[0];d.appendChild(o)}})}}
-function show(){{li.forEach(function(e){{e.hidden=!!((r.value&&e.getAttribute("data-r")!==r.value)||(d.value&&e.getAttribute("data-d")!==d.value))}})}}
+var l="",bs=[].slice.call(document.querySelectorAll("#cf-l button"));
+function show(){{li.forEach(function(e){{e.hidden=!!((r.value&&e.getAttribute("data-r")!==r.value)||(d.value&&e.getAttribute("data-d")!==d.value)||(l&&e.getAttribute("data-l")!==l))}})}}
+bs.forEach(function(b){{b.onclick=function(){{l=b.getAttribute("data-l");bs.forEach(function(x){{x.setAttribute("aria-pressed",x===b?"true":"false")}});show()}}}});
 r.onchange=function(){{opts();show()}};d.onchange=show;opts()}})();</script>{geo_ad_script(cfg)}"""
     jsonld = [{"@context": "https://schema.org", "@type": "ItemList", "name": title, "numberOfItems": len(rows),
                "itemListOrder": "https://schema.org/ItemListOrderAscending",
