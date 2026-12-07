@@ -397,7 +397,9 @@ def _rewrite_links(body: str, sponsor: dict | None, tracked_url: str | None) -> 
 
 
 def render_markdown(md: str) -> str:
-    return markdown.markdown(md, extensions=["extra", "sane_lists", "toc"], output_format="html")
+    out = markdown.markdown(md, extensions=["extra", "sane_lists", "toc"], output_format="html")
+    # 표는 가로 스크롤 상자 안에 — 휴대폰에서 넓은 표가 글 전체를 화면 밖으로 밀었다 (2026-12-07)
+    return out.replace("<table>", '<div class="tscroll"><table>').replace("</table>", "</table></div>")
 
 
 def strip_leading_h1(md: str) -> str:
@@ -468,7 +470,7 @@ html[data-palette=charcoal]{--bg:#F8F6F1;--ink:#1A1A1A;--muted:#6E6A64;--line:#E
 .wl{border:1px solid var(--line);background:var(--surface);border-radius:3px;padding:28px 30px;margin:44px 0}
 .wl .wl-h{display:block;font-family:var(--serif);font-size:30px;line-height:1.15;margin:8px 0 10px}.wl p{margin:0 0 14px;font-size:16px;line-height:1.6}
 .wl form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0 10px}
-.wl input[type=email],.wl select{font:inherit;font-size:15px;padding:13px 14px;border:1px solid var(--line);border-radius:3px;background:var(--bg);color:var(--ink);min-width:0;height:50px;box-sizing:border-box}
+.wl input[type=email],.wl select{font:inherit;font-size:16px;padding:13px 14px;border:1px solid var(--line);border-radius:3px;background:var(--bg);color:var(--ink);min-width:0;height:50px;box-sizing:border-box}
 .wl input[type=email]{flex:1 1 220px}.wl select{flex:1 1 180px}.wl .ck{flex:1 1 100%;font-size:14px;color:var(--muted)}.wl .ck a{color:var(--sage);text-decoration:underline}
 .wl button{border:0;cursor:pointer;font-family:inherit}.wl .hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
 .wl .err{color:var(--accent);font-weight:500}
@@ -529,7 +531,7 @@ filter:saturate(.85)}
 .trends td.tg{font-size:14px;min-width:220px}.spark{color:var(--sage);display:block}.trends [lang=ko]{word-break:keep-all}.trends .ml{display:none}
 .trends ol.rg{margin:0;padding-left:1.4em}.trends ol.rg li{margin:0 0 4px}.trends a.all{display:block;margin-top:4px}
 @media (max-width:640px){.trends thead{display:none}.trends table,.trends tbody{display:block}.trends tr{display:grid;grid-template-columns:2em 1fr auto;column-gap:10px;row-gap:4px;padding:14px 0;border-bottom:1px solid var(--line)}.trends td{border:0;padding:0}.trends td:nth-child(1){grid-row:1/span 4;text-align:left}.trends td:nth-child(2){grid-column:2}.trends td:nth-child(3){grid-column:3;grid-row:1}.trends td:nth-child(4){grid-column:2/4;text-align:left}.trends td:nth-child(5){grid-column:2/4}.trends td.tg{grid-column:2/4;min-width:0}.trends .ml{display:inline;color:var(--muted)}.trends td.tg .ml{display:block}}
-.prose{font-size:17.5px;line-height:1.78}.prose p{margin:0 0 1.15em}
+.prose{font-size:17.5px;line-height:1.78;overflow-wrap:break-word}.prose .tscroll{margin:0 0 1.15em}.prose p{margin:0 0 1.15em}
 .prose h2{font-family:var(--serif);font-weight:400;font-size:38px;line-height:1.1;margin:1.6em 0 .5em;letter-spacing:-.01em;scroll-margin-top:24px}
 .prose h3{font-size:19px;margin:1.4em 0 .4em}.prose ul,.prose ol{padding-left:1.2em}.prose li{margin:.35em 0}
 .prose a{color:var(--accent);text-decoration:underline;text-decoration-color:#D9BFC5;text-underline-offset:3px}
@@ -563,11 +565,12 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{border:1px solid 
 html:lang(ko) .page{font-family:"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",var(--sans);word-break:keep-all}
 html:lang(ko) .page h1,html:lang(ko) .page h2{font-family:inherit;font-weight:700;letter-spacing:-.02em}
 html:lang(ko) .page h1{font-size:44px;line-height:1.25}html:lang(ko) .page h2{font-size:24px}
-@media (max-width:760px){.wrap{padding-left:20px;padding-right:20px}.hd nav{display:none}.hero-img{min-height:0;aspect-ratio:6/5}.side{padding-top:0}.hero{grid-template-columns:1fr;gap:28px;padding:32px 0 44px}
+@media (max-width:900px){.hd-in{flex-wrap:wrap;height:auto;padding-top:16px}.hd nav{display:flex;gap:22px;width:100%;overflow-x:auto;white-space:nowrap;padding:12px 0 14px;scrollbar-width:none}.hd nav a{margin-left:0}}
+@media (max-width:760px){.wrap{padding-left:20px;padding-right:20px}.hero-img{min-height:0;aspect-ratio:6/5}.side{padding-top:0}.hero{grid-template-columns:1fr;gap:28px;padding:32px 0 44px}
 .hero h1{font-size:48px}.hero-img{order:-1}.proof{grid-template-columns:1fr}.proof div{padding:20px 0!important;border-left:0!important}
-.proof div+div{border-top:1px solid var(--line)}.sec{margin-top:56px}.sec-hd h2{font-size:34px}
+.proof div+div{border-top:1px solid var(--line)}.sec{margin-top:56px}.sec-hd{gap:16px}.sec-hd h2{font-size:34px;line-height:1.1}.sec-hd a{white-space:nowrap}
 .feat,.grid,.band-in,.ft-in{grid-template-columns:1fr;gap:28px}.feat h3{font-size:34px}.band-in{padding-top:56px;padding-bottom:56px}
-.art-fig{margin:28px 0}.art-fig img{width:100%;height:auto;border-radius:18px;display:block}.art-fig figcaption{font-size:14px;color:#5b6b62;margin-top:8px}.band h2{font-size:36px}.art-hd h1{font-size:42px}.art-grid{grid-template-columns:1fr;gap:20px;padding-top:32px}.side{position:static}
+.art-fig{margin:28px 0}.art-fig img{width:100%;height:auto;border-radius:18px;display:block}.art-fig figcaption{font-size:14px;color:#5b6b62;margin-top:8px}.band h2{font-size:36px}.art-hd h1{font-size:42px}.art-grid{grid-template-columns:minmax(0,1fr);gap:20px;padding-top:32px}.prose .tscroll th,.prose .tscroll td{min-width:9em}.side{position:static}
 .glance{padding:20px}.glance dl{grid-template-columns:1fr;gap:4px}.glance dt{margin-top:10px}.art-img img{aspect-ratio:4/3}.page h1{font-size:40px}}
 """
 
@@ -1470,14 +1473,14 @@ def render_data(cfg: dict, data: dict) -> str:
     place_rows = "".join(f"<tr><td>{esc(str(a['name']))}</td><td>{a['institutions']:,}</td><td>{a['radius_m']} m</td><td>{esc(a['as_of'])}</td></tr>"
                          for a in data["attractions"])
     places = (f"<h2>Near popular places in Seoul and beyond</h2><p>Institutions with a dermatology department within the radius of each place.</p>"
-              f"<table><thead><tr><th>Place</th><th>Institutions</th><th>Radius</th><th>As of</th></tr></thead><tbody>{place_rows}</tbody></table>") if place_rows else ""
+              f"<div class=\"tscroll\"><table><thead><tr><th>Place</th><th>Institutions</th><th>Radius</th><th>As of</th></tr></thead><tbody>{place_rows}</tbody></table></div>") if place_rows else ""
     notes = importlib.import_module("pipeline.data_notes").published()
     notes_block = ("<h2>Data notes</h2><ul>" + "".join(f'<li><a href="/data/notes/{esc(n["id"])}/">{esc(n["title"])}</a></li>' for n in notes) + "</ul>") if notes else ""
     body = f"""<div class="page"><h1>{esc(title)}</h1><p>{esc(summary)}</p>
 <p><a href="/data/{DATA_CSV}">Download all {len(rows)} regions as CSV</a></p>
 {notes_block}
 <h2>Regions with the most institutions</h2>
-<table><thead><tr><th>Province</th><th>District</th><th>With dermatology department</th><th>"Dermatology" in name</th></tr></thead><tbody>{region_rows}</tbody></table>
+<div class="tscroll"><table><thead><tr><th>Province</th><th>District</th><th>With dermatology department</th><th>"Dermatology" in name</th></tr></thead><tbody>{region_rows}</tbody></table></div>
 {places}
 <h2>How to read these numbers</h2>
 <ul><li><strong>These are not counts of dermatologists or specialist clinics.</strong> The main number counts every institution that lists a dermatology department, including many general clinics.</li>
@@ -1503,7 +1506,7 @@ def render_note(cfg: dict, note: dict) -> str:
     chart = f'<p><img src="/data/notes/{esc(note["id"])}/chart.png" alt="{esc(note["title"])}" style="max-width:100%;height:auto"></p>' if note.get("has_chart") else ""
     text = render_markdown(re.sub(r"<[^>]*>", "", note["markdown"]))
     body = f"""<div class="page"><h1>{esc(note["title"])}</h1>{text}{chart}
-<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>
+<div class="tscroll"><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>
 <h2>Source and limits</h2>
 <p>Source: <a href="{HIRA_SOURCE}" rel="noopener">Health Insurance Review &amp; Assessment Service (HIRA), hospital information service</a>, Korea Open Government License Type 1. Retrieved {esc(note["as_of"])}, aggregated by {esc(cfg["name"])}.</p>
 <p>The count covers institutions that list a dermatology department. It is not a count of dermatologists or specialist clinics, and it does not rank or recommend any institution.</p>
