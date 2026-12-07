@@ -882,13 +882,84 @@ def _registry_channels(reg: dict) -> list[dict]:
 
 
 def website_for(entry: dict) -> str:
-    """수집할 홈페이지: 등록 목록 주소 중 앱 대화 주소가 아닌 것(일반 사이트 먼저), 없으면 매칭 확실한 심평원 주소."""
+    """수집할 홈페이지: 등록 목록 주소 중 앱 대화 주소가 아닌 것(일반 사이트 먼저), 없으면 매칭 확실한 심평원 주소,
+    그것도 없으면 네이버 지역 검색이 같은 이름·주소로 준 홈페이지 (naver_sites)."""
     sites = [u for u in entry["registry"].get("websites", []) if not (classify(u) and classify(u)[0] != "instagram")]
     sites.sort(key=lambda u: host_of(u) in ACCOUNT_HOSTS)
     if sites:
         return sites[0]
     hira = entry.get("hira") or {}
-    return clinics.website(hira) if entry["match"]["status"] == "certain" and hira.get("url") else ""
+    if entry["match"]["status"] != "certain":
+        return ""
+    return clinics.website(hira) if hira.get("url") else (entry.get("naver") or {}).get("url", "")
+
+
+# ---------------- 네이버 지역 검색으로 홈페이지 찾기 (2026-12-08) ----------------
+# 등록 목록·심평원에 홈페이지가 없는 기관 대부분이 네이버 지도에는 홈페이지를 올려 두었다 (운영자·표본 확인).
+# 공식 검색 API(지역)만 쓴다 — 지도 화면 수집은 약관 위반. 주소는 단서일 뿐, 채널은 그 사이트에서 기존 규칙대로 모으고
+# 이렇게 찾은 사이트는 naver_site 층으로 따로 검증한다.
+
+NAVER_LOCAL = "https://naverapihub.apigw.ntruss.com/search/v1/local"   # NAVER API HUB 지역 검색 (검색어 트렌드와 같은 앱 인증 정보)
+NAME_TAIL = re.compile(r"(의원|병원|클리닉|clinic)$", re.I)
+NAVER_PLACE_HOSTS = ("map.naver.com", "place.naver.com", "naver.me")   # link 가 홈페이지가 아니라 네이버 장소 화면인 경우
+
+
+def naver_configured() -> bool:
+    return bool(os.environ.get("NAVER_CLIENT_ID") and os.environ.get("NAVER_CLIENT_SECRET"))
+
+
+def _naver_local(query: str) -> list[dict]:
+    req = urllib.request.Request(NAVER_LOCAL + "?" + urllib.parse.urlencode({"query": query, "display": 5}), headers={
+        "X-NCP-APIGW-API-KEY-ID": os.environ["NAVER_CLIENT_ID"], "X-NCP-APIGW-API-KEY": os.environ["NAVER_CLIENT_SECRET"]})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode()).get("items", [])
+
+
+_naver_search = _naver_local   # 테스트가 바꿔 끼운다
+
+
+def _bare_name(name: str) -> str:
+    return NAME_TAIL.sub("", re.sub(r"\s|\(.*?\)", "", name)).lower()
+
+
+def naver_site(hira: dict) -> str:
+    """네이버 지역 검색 결과 중 이름(의원·병원 뗀 앞부분이 한쪽을 품음)과 도로명 주소(도로·건물번호)가 둘 다 맞는 업체의 홈페이지."""
+    key = address_key_ko(hira.get("addr", ""), hira.get("sido", ""))
+    name = _bare_name(hira.get("name", ""))
+    if not key or len(name) < 2:
+        return ""
+    for it in _naver_search(" ".join([hira["name"], *hira.get("district", "").split()[:1]])):
+        title = _bare_name(re.sub(r"<[^>]+>", "", html.unescape(it.get("title", ""))))
+        link = (it.get("link") or "").strip()
+        if (len(title) >= 2 and (title.startswith(name) or name.startswith(title))
+                and address_key_ko(it.get("roadAddress", ""), hira.get("sido", "")) == key
+                and link.startswith(("http://", "https://")) and not classify(link) and not host_of(link).endswith(NAVER_PLACE_HOSTS)):
+            return link
+    return ""
+
+
+def naver_sites(limit: int | None = None) -> dict:
+    """홈페이지를 모르는 매칭 확실 기관만 네이버 지역 검색 (30일에 한 번). 새로 찾으면 checked_at 을 지워 다음 collect 가 읽게 한다."""
+    if not naver_configured():
+        raise ContactError("NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 이 없습니다 (NAVER API HUB 애플리케이션 — 지역 검색 선택)")
+    entries = load_entries()
+    now = datetime.now(timezone.utc)
+    todo = [no for no, e in entries.items()
+            if e["match"]["status"] == "certain" and e.get("hira") and not SKIP_TYPES.search(e["registry"]["type"])
+            and not website_for({**e, "naver": None}) and _stale(e.get("naver") or {}, now)]
+    done = Counter()
+    for n, no in enumerate(todo[:limit] if limit else todo, 1):
+        e = entries[no]
+        url = naver_site(e["hira"])
+        if url and url != (e.get("naver") or {}).get("url"):
+            e.pop("checked_at", None)   # 새 홈페이지 — 다음 collect 가 읽는다
+        e["naver"] = {"url": url, "checked_at": now_iso()}
+        done["found" if url else "none"] += 1
+        _sleep(0.1)   # 검색 API 초당 10건 한도 아래
+        if n % 50 == 0:
+            save_entries(entries)
+    save_entries(entries)
+    return dict(done)
 
 
 def rebuild(registry: dict | None = None, hira: dict | None = None, ko: dict | None = None) -> dict[str, dict]:
@@ -1013,6 +1084,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
         flags.add("match_weak")
     if "ko_registry" in m.get("signals", []):
         flags.add("match_ko")
+    if site and site.get("url") and site["url"] == (e.get("naver") or {}).get("url"):
+        flags.add("naver_site")
     subjects = sorted((e.get("hira") or {}).get("subjects", [])) if m["status"] == "certain" else []
     procedures = (site or {}).get("procedures", {})
     basis = [SUBJECTS[s] for s in subjects] or (["aesthetic"] if len(procedures) >= 2 else [])
@@ -1087,6 +1160,8 @@ def stratum(d: dict) -> str | None:
     roles = {c["role"] for c in d["channels"]}
     if "match_ko" in flags:
         return "match_ko"   # 한글 명단 이름으로 정한 매칭 — 채널 종류와 상관없이 매칭부터 따로 검증
+    if "naver_site" in flags:
+        return "naver_site"  # 네이버 지역 검색이 준 홈페이지 — 그 병원 사이트가 맞는지부터 따로 검증
     if flags & {"shared_number", "chain"}:
         return "shared"
     if flags & {"redirect_offsite", "foreign_only", "blog_only"}:
@@ -1108,6 +1183,7 @@ CHECKS = {  # 층마다 사람이 확인할 것 (기획서 6장)
     "shared": "같은 채널을 쓰는 다른 등록 기관이 같은 브랜드 체인인가 (대행업체 아님)",
     "match_weak": "매칭 후보가 그 등록 기관이 맞는가 (표시하지 않는 층 — 매칭 규칙 점검용)",
     "match_ko": "한글 등록 명단 이름으로 고른 심평원 기관(한글 이름)이 그 영문 등록 기관과 같은 곳인가 (사이트·주소·전화) + 채널이 그 병원 것인가",
+    "naver_site": "네이버 지역 검색으로 찾은 홈페이지가 그 병원(이름·주소·전화) 공식 사이트이고 채널이 그 병원 것인가",
     "ambiguous_site": "넘어간 사이트·외국어 페이지·블로그가 그 병원 공식 채널인가",
     "aesthetic": "그 기관이 실제로 미용 시술을 하는가 (근거 용어가 자기 진료 안내에 있나)",
     "aesthetic_weak": "실제 미용 기관인데 빠졌는가 (누락률 추정)",
@@ -1325,9 +1401,11 @@ def monthly_refresh() -> list[str]:
     rows = refresh_hira()
     ko_line = _ko_refresh_line()
     rebuild(data, rows)
+    found = naver_sites() if naver_configured() else {}
     done = collect()
     return [f"🏥 등록 기관 채널 월간 갱신 — 목록 기준 {data['as_of']} · 등록 병원 {len(data['hospitals'])}곳 · 심평원 {len(rows)}곳",
-            ko_line, "채널 수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"),
+            ko_line, *(["네이버 홈페이지 찾기: " + ", ".join(f"{k} {v}" for k, v in found.items())] if found else []),
+            "채널 수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"),
             status_text().splitlines()[-1]]
 
 
@@ -1410,6 +1488,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sample", help="층화 무작위 표본")
     s.add_argument("--seed", type=int)
     s.add_argument("--stratum", nargs="+", help="이 층만 (예: match_ko)")
+    nv = sub.add_parser("naver-sites", help="홈페이지 모르는 기관을 네이버 지역 검색으로 (그다음 collect)")
+    nv.add_argument("--limit", type=int)
     sub.add_parser("ko-registry", help="한글 등록 명단만 받아 매칭 다시 (심평원·등록 목록은 지난 자료)")
     v = sub.add_parser("verify")
     v.add_argument("action", nargs="?", default="list", choices=["list", "mark"])
@@ -1431,6 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
         rebuild()
         print(f"한글 등록 명단: 기준 {data['as_of']} · {data['count']}곳")
         print(status_text())
+    elif args.cmd == "naver-sites":
+        print("네이버 홈페이지 찾기: " + (", ".join(f"{k} {v}" for k, v in naver_sites(args.limit).items()) or "볼 곳 없음"))
     elif args.cmd == "collect":
         done = collect(args.limit, args.force, args.workers)
         print("수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"))
