@@ -15,6 +15,7 @@
     python -m pipeline.clinic_contacts status                # 매칭·수집·검증 요약
     python -m pipeline.clinic_contacts sample [--seed N]     # 층화 표본 → content/clinics/verify/<날짜>.json
     python -m pipeline.clinic_contacts verify [list | mark <번호> ok|bad [메모]]
+    python -m pipeline.clinic_contacts scheduled             # 크론(매일 03:00): 둘째 월요일 월간 갱신·실패 재시도·2주 변동 점검
 """
 
 from __future__ import annotations
@@ -35,12 +36,12 @@ import urllib.robotparser
 import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
 from pipeline import clinics
-from pipeline.common import content_dir, get_logger, load_json, load_yaml, now_iso, run_cli, save_json
+from pipeline.common import content_dir, get_logger, load_env_file, load_json, load_yaml, now_iso, run_cli, save_json
 
 log = get_logger("clinic_contacts")
 
@@ -57,6 +58,11 @@ NET_DOWN = 15             # 연결 실패가 연달아 이만큼이면 우리 �
 SUBJECTS = {"14": "dermatology", "08": "plastic_surgery"}
 SKIP_TYPES = re.compile(r"dent|korean medicine", re.I)   # 치과·한방은 대상 아님
 SAMPLE_PER, CENSUS_MAX, MAX_ERROR = 30, 20, 0.05          # 층마다 30개, 20개 이하면 전수, Wilson 95% 상한 5%
+# 정기 실행 (2026-12-07 운영자 결정): 매월 둘째 월요일 갱신 — 실패하면 다음 날부터 매일 다시, 3일째도 실패하면 바로 알림.
+# 등록 목록은 월 단위로 바뀌는 것으로 보여(목록 기준 "10. 2026") 2주마다 목록 기준만 확인해 6개월 기록 → 월 단위가 확실하면 점검을 뺀다
+RETRY_DAYS = 3
+CHECK_EVERY_DAYS = 14
+CHECK_UNTIL = date(2027, 6, 7)
 
 TYPE_ORDER = ["naver_booking", "site_booking", "kakao", "whatsapp", "line", "site_form", "instagram", "wechat", "tel", "email"]
 ROLE_ORDER = {"booking": 0, "consult": 1, "sns": 2, "phone": 3}
@@ -1168,7 +1174,100 @@ def status_text() -> str:
     return "\n".join(lines)
 
 
+def schedule_file() -> Path:
+    return data_dir() / "contacts_schedule.json"
+
+
+def monthly_day(day: date) -> bool:
+    """매월 둘째 월요일."""
+    return day.weekday() == 0 and 8 <= day.day <= 14
+
+
+def registry_head() -> tuple[str, int]:
+    """등록 목록 첫 쪽만 — 목록 기준(Updated as of)과 마지막 쪽 번호 (2주 변동 점검용, 한 번 요청)."""
+    page = _get_retry(REGISTRY)
+    last = re.search(r'curPage=(\d+)" title="Last"', page)
+    as_of = re.search(r"Updated as of\s*([^<]+?)\.?\s*<", page)
+    return (as_of[1].strip() if as_of else ""), (int(last[1]) if last else 1)
+
+
+def monthly_refresh() -> list[str]:
+    data = refresh_registry()
+    rows = refresh_hira()
+    rebuild(data, rows)
+    done = collect()
+    return [f"🏥 등록 기관 채널 월간 갱신 — 목록 기준 {data['as_of']} · 등록 병원 {len(data['hospitals'])}곳 · 심평원 {len(rows)}곳",
+            "채널 수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"),
+            status_text().splitlines()[-1]]
+
+
+def _check_summary(history: list[dict]) -> str:
+    seen = [h for h in history if h.get("as_of")]
+    changes = [h for a, h in zip(seen, seen[1:]) if h["as_of"] != a["as_of"]]
+    found = (", ".join(f"{h['date']} {h['kind']} → {h['as_of']}" for h in changes) or "없음")
+    return (f"🏥 등록 목록 2주 변동 점검 6개월 끝 ({len(seen)}번 확인) — 목록 기준이 바뀐 때: {found}. "
+            "월간 갱신 사이(2주 점검)에서 바뀐 적이 없으면 점검을 빼도 된다 (clinic_contacts.CHECK_UNTIL)")
+
+
+def scheduled(today: date | None = None, refresh=None, head=None) -> tuple[int, list[str]]:
+    """크론이 매일 부른다. 둘째 월요일 = 월간 갱신(실패하면 다음 날부터 매일 다시, RETRY_DAYS 째도 실패하면 알림 후 다음 달로),
+    그 밖의 월요일 = 마지막 확인에서 14일 지났으면 목록 기준만 확인(바뀌었을 때만 알림). 출력이 텔레그램으로 간다."""
+    today = today or date.today()
+    refresh, head = refresh or monthly_refresh, head or registry_head
+    state = load_json(schedule_file()) if schedule_file().exists() else {}
+    history = state.setdefault("history", [])
+    month = today.strftime("%Y-%m")
+    retry = state.get("retry")
+    if retry or (monthly_day(today) and state.get("month") != month):
+        try:
+            lines = refresh()
+        except Exception as e:  # noqa: BLE001 — 실패해도 지난 자료는 그대로, 다음 날 다시
+            first = date.fromisoformat(retry["first"]) if retry else today
+            log.warning("월간 갱신 실패 (%s 부터): %s", first, e)
+            if (today - first).days < RETRY_DAYS:
+                state["retry"] = {"first": first.isoformat(), "error": str(e)[:300]}
+                save_json(schedule_file(), state)
+                return 0, []
+            state.pop("retry", None)
+            state["month"] = first.strftime("%Y-%m")  # 이번 달은 포기 — 지난 자료로 표시, 다음 달 둘째 월요일에 다시
+            save_json(schedule_file(), state)
+            return 1, [f"⚠️ 등록 기관 채널 월간 갱신이 {first}부터 {RETRY_DAYS + 1}번 실패했습니다: {str(e)[:300]}",
+                       "지난 자료로 계속 표시합니다. 원인을 고친 뒤: python -m pipeline.clinic_contacts refresh → collect"]
+        reg = load_json(registry_file()) if registry_file().exists() else {}
+        state.pop("retry", None)
+        state["month"] = month
+        history.append({"date": today.isoformat(), "kind": "refresh", "as_of": reg.get("as_of", "")})
+        save_json(schedule_file(), state)
+        return 0, lines
+    if today.weekday() != 0:
+        return 0, []
+    last = max((date.fromisoformat(h["date"]) for h in history), default=None)
+    if today > CHECK_UNTIL:
+        if state.get("check_summary"):
+            return 0, []
+        state["check_summary"] = today.isoformat()
+        save_json(schedule_file(), state)
+        return 0, [_check_summary(history)]
+    if last and (today - last).days < CHECK_EVERY_DAYS:
+        return 0, []
+    try:
+        as_of, pages = head()
+    except Exception as e:  # noqa: BLE001 — 점검만이라 조용히, 다음 월요일에 다시
+        log.warning("등록 목록 변동 점검 실패: %s", e)
+        return 0, []
+    before = next((h["as_of"] for h in reversed(history) if h.get("as_of")), None)
+    if before is None and registry_file().exists():
+        before = load_json(registry_file()).get("as_of")
+    history.append({"date": today.isoformat(), "kind": "check", "as_of": as_of, "pages": pages})
+    save_json(schedule_file(), state)
+    if before is not None and as_of != before:
+        return 0, [f"🏥 등록 병원 목록 기준이 바뀌었습니다: {before} → {as_of} (2주 점검, {pages}쪽) — 다음 월간 갱신(둘째 월요일)에 반영. "
+                   "바로 하려면 python -m pipeline.clinic_contacts refresh"]
+    return 0, []
+
+
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 터미널에서 직접 돌릴 때도 DATA_GO_KR_KEY (크론은 스크립트가 이미 넣어 준다)
     parser = argparse.ArgumentParser(description="등록 외국인환자 유치 의료기관의 예약·상담 채널")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("refresh", help="등록 병원·유치업자 목록 + 심평원 전국 피부과·성형외과")
@@ -1177,6 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--force", action="store_true")
     c.add_argument("--workers", type=int, default=WORKERS)
     sub.add_parser("status")
+    sub.add_parser("scheduled", help="크론: 둘째 월요일 월간 갱신·실패 재시도·2주 변동 점검")
     s = sub.add_parser("sample", help="층화 무작위 표본")
     s.add_argument("--seed", type=int)
     v = sub.add_parser("verify")
@@ -1197,6 +1297,11 @@ def main(argv: list[str] | None = None) -> int:
         print("수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"))
     elif args.cmd == "status":
         print(status_text())
+    elif args.cmd == "scheduled":
+        code, lines = scheduled()
+        if lines:
+            print("\n".join(lines))
+        return code
     elif args.cmd == "sample":
         path = sample(args.seed)
         data = load_json(path)

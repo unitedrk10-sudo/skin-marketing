@@ -479,3 +479,62 @@ def test_hira_pages_small_and_retried(cdir, monkeypatch):
     rows = cc.refresh_hira()
     assert calls[0]["numOfRows"] == cc.HIRA_ROWS == 100
     assert len(rows) == 4 and len(calls) == 5                                    # 과목마다 2쪽 + 처음 실패 한 번 다시
+
+
+# ---- 정기 실행 (2026-12-07) ----
+
+from datetime import date as _date
+
+
+def test_monthly_refresh_runs_on_second_monday_only_once(cdir):
+    calls = []
+    run = lambda: calls.append(1) or ["done"]
+    assert cc.scheduled(_date(2027, 1, 4), run, lambda: ("x", 1)) == (0, [])          # 첫째 월요일 → 점검만 (기록 없음·목록 없음 → 조용)
+    assert cc.scheduled(_date(2027, 1, 11), run, lambda: ("x", 1)) == (0, ["done"])   # 둘째 월요일
+    assert cc.scheduled(_date(2027, 1, 12), run, lambda: ("x", 1)) == (0, [])
+    assert len(calls) == 1
+
+
+def test_failed_refresh_retries_daily_then_alerts_on_third_day(cdir):
+    def boom():
+        raise cc.ContactError("심평원 시간 초과")
+    assert cc.scheduled(_date(2027, 1, 11), boom) == (0, [])
+    assert cc.scheduled(_date(2027, 1, 12), boom) == (0, [])
+    assert cc.scheduled(_date(2027, 1, 13), boom) == (0, [])
+    code, lines = cc.scheduled(_date(2027, 1, 14), boom)
+    assert code == 1 and "2027-01-11" in lines[0] and "심평원 시간 초과" in lines[0]
+    assert cc.scheduled(_date(2027, 1, 15), boom) == (0, [])                          # 이번 달은 포기 — 다음 날 다시 안 함
+
+
+def test_retry_success_clears_retry(cdir):
+    def boom():
+        raise cc.ContactError("x")
+    cc.scheduled(_date(2027, 1, 11), boom)
+    assert cc.scheduled(_date(2027, 1, 12), lambda: ["ok"]) == (0, ["ok"])
+    assert "retry" not in common.load_json(cc.schedule_file())
+
+
+def test_biweekly_check_alerts_only_when_list_date_changes(cdir):
+    common.save_json(cc.registry_file(), {"as_of": "10. 2026", "hospitals": []})
+    heads = iter([("10. 2026", 736), ("11. 2026", 740)])
+    head = lambda: next(heads)
+    assert cc.scheduled(_date(2026, 12, 21), None, head) == (0, [])                   # 같은 기준 → 조용
+    assert cc.scheduled(_date(2026, 12, 28), None, head) == (0, [])                   # 14일 안 지남 → 안 읽음
+    code, lines = cc.scheduled(_date(2027, 1, 4), None, head)
+    assert code == 0 and "10. 2026 → 11. 2026" in lines[0]
+    hist = common.load_json(cc.schedule_file())["history"]
+    assert [h["kind"] for h in hist] == ["check", "check"]
+
+
+def test_check_period_ends_with_one_summary(cdir):
+    common.save_json(cc.schedule_file(), {"history": [
+        {"date": "2027-05-10", "kind": "refresh", "as_of": "4. 2027"},
+        {"date": "2027-05-24", "kind": "check", "as_of": "5. 2027"}]})
+    code, lines = cc.scheduled(_date(2027, 6, 21), None, lambda: pytest.fail("점검 기간 끝"))
+    assert code == 0 and "6개월 끝" in lines[0] and "2027-05-24 check → 5. 2027" in lines[0]
+    assert cc.scheduled(_date(2027, 6, 28), None, lambda: pytest.fail("점검 기간 끝")) == (0, [])
+
+
+def test_registry_head_reads_list_date_and_last_page(cdir):
+    cc.set_fetcher(lambda url: (200, url, reg_page([reg_item(1, "A")], last=736)))
+    assert cc.registry_head() == ("10. 2026", 736)
