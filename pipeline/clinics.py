@@ -64,7 +64,7 @@ def distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> int:
 def _get(params: dict) -> dict:
     query = urllib.parse.urlencode({"serviceKey": os.environ["DATA_GO_KR_KEY"], "_type": "json", **params})
     try:
-        with urllib.request.urlopen(f"{HIRA_URL}?{query}", timeout=30) as resp:
+        with urllib.request.urlopen(f"{HIRA_URL}?{query}", timeout=90) as resp:  # 붐빌 때 한 번에 30~45초 (2026-12-07)
             body = json.loads(resp.read().decode())
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ClinicDataError(f"심평원 병원정보서비스 호출 실패: {e}") from e
