@@ -132,13 +132,28 @@ def test_korean_registry_name_resolves_uncertain_matches():
                    {"name": "알파피부과의원", "region": "부산"}]}                        # 같은 이름이라도 다른 시도
     idx = cc.hira_index(rows, ko)
     assert idx["registered"] == {"b", "c", "d", "e", "f"}                            # 띄어쓰기 무시, 광주 ⊂ 전남광주
-    building = {"websites": [], "tel": "", "address": "509, Gangnam-daero, Seocho-gu, Seoul", "region": "Seoul"}
-    assert cc.match(building, idx) == {"status": "certain", "hira": "b", "signals": ["address", "ko_registry"]}
+    building = {"name_en": "Beta Clinic", "websites": [], "tel": "", "address": "509, Gangnam-daero, Seocho-gu, Seoul", "region": "Seoul"}
+    assert cc.match(building, idx) == {"status": "certain", "hira": "b", "signals": ["address", "ko_registry", "name"]}
+    other_in_building = {**building, "name_en": "Zeta Eye Center"}                   # 같은 건물의 다른 병원 (심평원 자료엔 없는 안과)
+    assert cc.match(other_in_building, idx)["status"] == "multiple"                  # 주소+명단만으로는 정하지 않는다
     phone_only = {"websites": [], "tel": "+82-2-555-0000", "address": "", "region": "Seoul"}
     assert cc.match(phone_only, idx) == {"status": "certain", "hira": "c", "signals": ["ko_registry", "phone"]}
     two_named = {"websites": [], "tel": "", "address": "1, Haeundae-ro, Haeundae-gu, Busan", "region": "Busan"}
     assert cc.match(two_named, idx)["status"] == "multiple"                          # 명단에 있는 후보가 둘 → 그대로
     assert cc.match(building, cc.hira_index(rows))["status"] == "multiple"           # 명단이 없으면 예전과 같다
+
+
+@pytest.mark.parametrize("en, ko, same", [
+    ("Banana Plastic Surgery", "바나나성형외과의원", True),
+    ("LaPrim Aesthetic Medical", "라프림의원", True),                                  # r/l, p/f 흔들림
+    ("Liftora Plastic Surgery", "리프토라성형외과의원", True),
+    ("Mellowin clinic Gangseo", "멜로윈의원 강서점", True),                            # 지점 이름은 빼고
+    ("Corvan Central eye clinic", "미르나성형외과의원", False),                     # 같은 건물의 다른 병원
+    ("Tessel clinic", "오브론성형외과의원", False),
+    ("7 Harmony Dental Clinic", "누리온피부과의원", False),
+])
+def test_name_similarity_separates_same_and_other_clinics(en, ko, same):
+    assert (cc.name_similarity(en, ko) >= cc.NAME_MIN) is same
 
 
 def test_korean_registry_fetch_drops_personal_and_facilitator_rows(cdir, monkeypatch):

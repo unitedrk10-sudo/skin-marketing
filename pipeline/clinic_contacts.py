@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import html
 import http.client
@@ -560,16 +561,42 @@ def hira_index(rows: dict[str, dict], ko: dict | None = None) -> dict:
     names: dict[str, set] = defaultdict(set)
     for r in (ko or {}).get("rows", []):
         names[re.sub(r"\s", "", r["name"])].add(r.get("region", ""))
+    idx["name"] = {cid: r.get("name", "") for cid, r in rows.items()}
     idx["registered"] = {cid for cid, r in rows.items()
                          if any(not g or g in r.get("sido", "") for g in names.get(re.sub(r"\s", "", r.get("name", "")), ()))}
     return idx
+
+
+NAME_MIN = 0.75  # 2026-12-07 첫 표본: 틀린 12곳은 모두 0.5 이하, 맞는 곳 중 이름이 같은 소리인 곳은 0.89~1.0
+_NAME_EN = re.compile(r"plastic|surgery|dermatolog\w*|clinic|medical|hospital|aesthetic|skin|cent(?:er|re)|\bthe\b|\bof\b|\band\b|"
+                      r"obstetrics|gynecology|women'?s|\beye\b|spine|dental|anesthesiology|seoul|gangnam|busan|jeju|branch", re.I)
+_NAME_KO = re.compile(r"성형외과|피부과|의원|병원|클리닉|산부인과|여성|안과|치과|강남|부산|서울|제주")
+
+
+def _skeleton(text: str) -> str:
+    """이름 소리 뼈대 — 자음만, 표기가 흔들리는 짝(r/l, f/p, v/b, z/j)은 하나로."""
+    text = re.sub(r"[^a-z]", "", text.lower()).translate(str.maketrans("rfvz", "lpbj"))
+    return re.sub(r"[aeiouyw]", "", text)
+
+
+def name_similarity(name_en: str, name_ko: str) -> float:
+    """영문 등록 이름 ↔ 한글 이름(로마자)의 비슷한 정도 0~1. 진료과·지역 같은 흔한 말은 빼고 본다."""
+    branch = re.search(r"\s+(\S+)점$", name_ko)   # "○○의원 강서점" → 지점 이름은 양쪽에서 뺀다
+    if branch:
+        name_ko = name_ko[:branch.start()]
+        name_en = re.sub(re.escape(romanize(branch[1])), " ", name_en, flags=re.I)
+    en = _skeleton(_NAME_EN.sub(" ", name_en))
+    ko = _skeleton(romanize(_NAME_KO.sub("", re.sub(r"\s", "", name_ko))))
+    return difflib.SequenceMatcher(None, en, ko).ratio() if en and ko else 0.0
 
 
 def match(reg: dict, idx: dict) -> dict:
     """등록 기관 → 심평원 기관. 서로 다른 근거 2개 이상이 한 곳을 가리키면 certain, 근거 1개로 한 곳이면 weak,
     여러 곳이면 multiple, 없으면 none. certain 만 진료과목·한글 이름을 붙인다 (잘못 맞추면 다른 병원 채널이 붙는다).
     weak·multiple 이라도 후보 중 한글 등록 명단에 있는 곳이 딱 하나면 그곳으로 certain (signals 에 ko_registry —
-    이름·시도만 보는 근거라 match_ko 층으로 따로 검증한다, 2026-12-07)."""
+    이름·시도만 보는 근거라 match_ko 층으로 따로 검증한다, 2026-12-07). 단 그 후보가 전화·도메인으로 맞았거나, 주소로만
+    맞았으면 영문 이름과 한글 이름이 비슷해야 한다(name) — 첫 표본에서 주소+명단은 같은 건물의 다른 피부과·성형외과를
+    고른 경우가 많았다(심평원 자료가 피부과·성형외과뿐이라 실제 병원(안과·치과 등)은 후보에 없다, 30곳 중 12곳 틀림)."""
     keys = {"domain": [site_key(u) for u in reg.get("websites", [])], "phone": [norm_phone(reg.get("tel", ""))],
             "address": [address_key_en(reg.get("address", ""), reg.get("region", ""))]}
     votes: dict[str, set] = defaultdict(set)
@@ -580,9 +607,12 @@ def match(reg: dict, idx: dict) -> dict:
     strong = sorted(c for c, s in votes.items() if len(s) >= 2)
     if len(strong) == 1:
         return {"status": "certain", "hira": strong[0], "signals": sorted(votes[strong[0]])}
-    named = [c for c in (strong or sorted(votes)) if c in idx.get("registered", ())]
+    named = [c for c in (strong or sorted(votes)) if c in idx.get("registered", ())
+             and (votes[c] & {"phone", "domain"} or name_similarity(reg.get("name_en", ""), idx["name"].get(c, "")) >= NAME_MIN)]
     if len(named) == 1:
-        return {"status": "certain", "hira": named[0], "signals": sorted(votes[named[0]] | {"ko_registry"})}
+        c = named[0]
+        extra = {"ko_registry"} | (set() if votes[c] & {"phone", "domain"} else {"name"})
+        return {"status": "certain", "hira": c, "signals": sorted(votes[c] | extra)}
     if not strong and len(votes) == 1:
         (cid, signals), = votes.items()
         return {"status": "weak", "hira": cid, "signals": sorted(signals)}
