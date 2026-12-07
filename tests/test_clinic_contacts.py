@@ -366,6 +366,16 @@ def test_shared_channel_blocked_unless_same_brand():
     assert d["M-3"]["stratum"] == "shared"
 
 
+def test_instagram_from_video_or_blog_homepage_is_not_shown():
+    yt = "https://www.youtube.com/@dr_someone"
+    entries = {"M-1": _entry("M-1", "Alpha", [("instagram", "https://www.instagram.com/dr.someone/", "sns")], site=yt, flags=("blog_only",)),
+               "M-2": _entry("M-2", "Beta", [("instagram", "https://www.instagram.com/beta/", "sns"), ("line", "https://lin.ee/b", "consult")],
+                             site=yt + "2", flags=("blog_only",))}
+    d = cc.annotate(entries, hashes=set())
+    assert [c["type"] for c in d["M-1"]["channels"]] == ["tel"]          # 원장 개인 계정일 수 있어 등록 전화로
+    assert [c["type"] for c in d["M-2"]["channels"]] == ["line"]         # 앱 채널은 그대로
+
+
 def test_not_collected_entries_are_never_included():
     e = _entry("M-1", "Alpha")
     del e["site"]
