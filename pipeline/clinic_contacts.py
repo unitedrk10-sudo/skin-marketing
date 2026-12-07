@@ -2,7 +2,8 @@
 
 대상 = 메디컬코리아 등록 병원 목록(진흥원이 운영하는 공식 영문 목록) 중
   ① 심평원 진료과목에 피부과(14)·성형외과(08)가 있는 곳 — 등록 목록(영문) ↔ 심평원(한글)을 서로 다른 근거 2개 이상
-     (홈페이지 도메인·전화·도로명 주소)으로 맞춘 곳만
+     (홈페이지 도메인·전화·도로명 주소)으로 맞춘 곳만. 후보가 여럿이거나 근거가 하나뿐이면 공공데이터포털 한글 등록 명단
+     (3050000, 상호명·시도)에 있는 후보가 딱 한 곳일 때 그곳으로 정하고(ko_registry), 따로 검증하는 층(match_ko)에 넣는다
   ② 다른 과로 등록됐지만 자기 공식 사이트 글에 서로 다른 미용 시술(procedures.yaml site_terms)이 2개 이상 나오는 곳
 채널 = 그 병원 공식 사이트(또는 등록 목록)에 걸린 예약 → 상담 링크(앱 대화·예약 페이지·상담 폼), 없으면 인스타그램·위챗,
 그것도 없으면 등록 목록의 국제진료센터 전화·이메일(없으면 심평원 대표 전화). 중개·후기 플랫폼은 찾지 않고, 등록 유치업자
@@ -12,8 +13,9 @@
 
     python -m pipeline.clinic_contacts refresh               # 등록 병원·유치업자 목록 + 심평원 전국 피부과·성형외과 (월 1회)
     python -m pipeline.clinic_contacts collect [--limit N]   # 공식 사이트에서 채널 모으기 (30일 지난 곳만 — 끊겨도 이어서)
+    python -m pipeline.clinic_contacts ko-registry           # 한글 등록 명단(공공데이터포털 3050000)만 받아 매칭 다시 (refresh 도 받는다)
     python -m pipeline.clinic_contacts status                # 매칭·수집·검증 요약
-    python -m pipeline.clinic_contacts sample [--seed N]     # 층화 표본 → content/clinics/verify/<날짜>.json
+    python -m pipeline.clinic_contacts sample [--seed N] [--stratum 층 ...]  # 층화 표본 → content/clinics/verify/<날짜>.json
     python -m pipeline.clinic_contacts verify [list | mark <번호> ok|bad [메모]]
     python -m pipeline.clinic_contacts scheduled             # 크론(매일 03:00): 둘째 월요일 월간 갱신·실패 재시도·2주 변동 점검
 """
@@ -24,7 +26,9 @@ import argparse
 import hashlib
 import html
 import http.client
+import json
 import math
+import os
 import random
 import re
 import shutil
@@ -485,21 +489,87 @@ def refresh_hira() -> dict:
     return rows
 
 
+KO_REGISTRY_DOCS = "https://infuser.odcloud.kr/oas/docs?namespace=3050000/v1"
+KO_REGISTRY_API = "https://api.odcloud.kr/api"
+
+
+def ko_registry_file() -> Path:
+    return data_dir() / "registry_ko.json"
+
+
+def _get_json(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=90) as resp:
+        return json.loads(resp.read().decode())
+
+
+def refresh_ko_registry(get=None) -> dict:
+    """공공데이터포털 "외국인환자 유치기관 현황"(3050000, 해마다 7월 기준) — 등록 의료기관의 한글 상호명·시도 (매칭 보조 근거).
+    목록 기준일이 그대로면 받지 않는다. 대표자명은 받자마자 버리고 유치사업자 행은 남기지 않는다 (개인정보 — 2026-12-07)."""
+    get = get or _get_json
+    if not clinics.configured():
+        raise ContactError("DATA_GO_KR_KEY 가 없습니다 (공공데이터포털 인증키)")
+    paths = get(KO_REGISTRY_DOCS).get("paths", {})
+
+    def stamp(p: str) -> str:
+        m = re.search(r"(\d{8})\s*$", (paths[p].get("get") or {}).get("summary", ""))
+        return m[1] if m else ""
+
+    if not paths:
+        raise ContactError("한글 등록 명단 목록을 읽지 못했습니다")
+    latest = max(paths, key=stamp)
+    old = load_json(ko_registry_file()) if ko_registry_file().exists() else {}
+    if old.get("as_of") and old["as_of"] == stamp(latest):
+        return old
+    rows, page = [], 1
+    while True:
+        query = urllib.parse.urlencode({"page": page, "perPage": 1000, "serviceKey": os.environ["DATA_GO_KR_KEY"]})
+        body = get(f"{KO_REGISTRY_API}{latest}?{query}")
+        batch = body.get("data") or []
+        rows += [{"name": r["상호명"].strip(), "region": (r.get("지역") or "").strip()} for r in batch
+                 if r.get("기관구분") != "유치사업자" and (r.get("상호명") or "").strip()]
+        if page * 1000 >= int(body.get("totalCount") or 0) or not batch:
+            break
+        page += 1
+    _guard("한글 등록 명단", len(rows), old.get("count", 0))
+    data = {"fetched_at": now_iso(), "as_of": stamp(latest), "count": len(rows), "rows": rows}
+    save_json(ko_registry_file(), data)
+    return data
+
+
+def _ko_refresh_line() -> str:
+    """월간 갱신에서 — 실패해도 지난 명단으로 계속 (보조 근거라 갱신 전체를 멈추지 않는다)."""
+    try:
+        data = refresh_ko_registry()
+        return f"한글 등록 명단: 기준 {data['as_of']} · {data['count']}곳"
+    except Exception as e:  # noqa: BLE001
+        log.warning("한글 등록 명단 갱신 실패: %s", e)
+        return f"한글 등록 명단 갱신 실패 — 지난 명단으로 매칭 ({str(e)[:120]})"
+
+
 # ---------------- 매칭 ----------------
 
-def hira_index(rows: dict[str, dict]) -> dict[str, dict[str, set]]:
-    idx: dict[str, dict[str, set]] = {"domain": defaultdict(set), "phone": defaultdict(set), "address": defaultdict(set)}
+def hira_index(rows: dict[str, dict], ko: dict | None = None) -> dict:
+    """근거별 색인 + registered: 한글 등록 명단에 같은 이름·시도로 있는 심평원 기관 (명단 지역 "광주"·"세종" 은
+    심평원 "전남광주"·"세종시" 안에 들어 있어 포함 여부로 맞춘다)."""
+    idx: dict = {"domain": defaultdict(set), "phone": defaultdict(set), "address": defaultdict(set)}
     for cid, r in rows.items():
         for signal, key in (("domain", site_key(r.get("url", ""))), ("phone", norm_phone(r.get("tel", ""))),
                             ("address", address_key_ko(r.get("addr", ""), r.get("sido", "")))):
             if key:
                 idx[signal][key].add(cid)
+    names: dict[str, set] = defaultdict(set)
+    for r in (ko or {}).get("rows", []):
+        names[re.sub(r"\s", "", r["name"])].add(r.get("region", ""))
+    idx["registered"] = {cid for cid, r in rows.items()
+                         if any(not g or g in r.get("sido", "") for g in names.get(re.sub(r"\s", "", r.get("name", "")), ()))}
     return idx
 
 
-def match(reg: dict, idx: dict[str, dict[str, set]]) -> dict:
+def match(reg: dict, idx: dict) -> dict:
     """등록 기관 → 심평원 기관. 서로 다른 근거 2개 이상이 한 곳을 가리키면 certain, 근거 1개로 한 곳이면 weak,
-    여러 곳이면 multiple, 없으면 none. certain 만 진료과목·한글 이름을 붙인다 (잘못 맞추면 다른 병원 채널이 붙는다)."""
+    여러 곳이면 multiple, 없으면 none. certain 만 진료과목·한글 이름을 붙인다 (잘못 맞추면 다른 병원 채널이 붙는다).
+    weak·multiple 이라도 후보 중 한글 등록 명단에 있는 곳이 딱 하나면 그곳으로 certain (signals 에 ko_registry —
+    이름·시도만 보는 근거라 match_ko 층으로 따로 검증한다, 2026-12-07)."""
     keys = {"domain": [site_key(u) for u in reg.get("websites", [])], "phone": [norm_phone(reg.get("tel", ""))],
             "address": [address_key_en(reg.get("address", ""), reg.get("region", ""))]}
     votes: dict[str, set] = defaultdict(set)
@@ -510,6 +580,9 @@ def match(reg: dict, idx: dict[str, dict[str, set]]) -> dict:
     strong = sorted(c for c, s in votes.items() if len(s) >= 2)
     if len(strong) == 1:
         return {"status": "certain", "hira": strong[0], "signals": sorted(votes[strong[0]])}
+    named = [c for c in (strong or sorted(votes)) if c in idx.get("registered", ())]
+    if len(named) == 1:
+        return {"status": "certain", "hira": named[0], "signals": sorted(votes[named[0]] | {"ko_registry"})}
     if not strong and len(votes) == 1:
         (cid, signals), = votes.items()
         return {"status": "weak", "hira": cid, "signals": sorted(signals)}
@@ -774,12 +847,13 @@ def website_for(entry: dict) -> str:
     return clinics.website(hira) if entry["match"]["status"] == "certain" and hira.get("url") else ""
 
 
-def rebuild(registry: dict | None = None, hira: dict | None = None) -> dict[str, dict]:
+def rebuild(registry: dict | None = None, hira: dict | None = None, ko: dict | None = None) -> dict[str, dict]:
     """등록 목록 + 심평원 매칭으로 기관 목록을 다시 만든다 (모은 채널은 그대로 둔다). 등록 목록에서 빠진 기관은 내린다."""
     registry = registry or load_json(registry_file())
     hira = hira if hira is not None else load_json(hira_file()).get("rows", {})
+    ko = ko if ko is not None else (load_json(ko_registry_file()) if ko_registry_file().exists() else {})
     old = load_entries()
-    idx = hira_index(hira)
+    idx = hira_index(hira, ko)
     entries = {}
     for r in registry["hospitals"]:
         m = match(r, idx)
@@ -893,6 +967,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
         flags.add(site["status"])
     if m["status"] in ("weak", "multiple"):
         flags.add("match_weak")
+    if "ko_registry" in m.get("signals", []):
+        flags.add("match_ko")
     subjects = sorted((e.get("hira") or {}).get("subjects", [])) if m["status"] == "certain" else []
     procedures = (site or {}).get("procedures", {})
     basis = [SUBJECTS[s] for s in subjects] or (["aesthetic"] if len(procedures) >= 2 else [])
@@ -965,6 +1041,8 @@ def stratum(d: dict) -> str | None:
             return "match_weak"
         return "aesthetic_weak" if "aesthetic_weak" in flags else None
     roles = {c["role"] for c in d["channels"]}
+    if "match_ko" in flags:
+        return "match_ko"   # 한글 명단 이름으로 정한 매칭 — 채널 종류와 상관없이 매칭부터 따로 검증
     if flags & {"shared_number", "chain"}:
         return "shared"
     if flags & {"redirect_offsite", "foreign_only", "blog_only"}:
@@ -985,6 +1063,7 @@ def stratum(d: dict) -> str | None:
 CHECKS = {  # 층마다 사람이 확인할 것 (기획서 6장)
     "shared": "같은 채널을 쓰는 다른 등록 기관이 같은 브랜드 체인인가 (대행업체 아님)",
     "match_weak": "매칭 후보가 그 등록 기관이 맞는가 (표시하지 않는 층 — 매칭 규칙 점검용)",
+    "match_ko": "한글 등록 명단 이름으로 고른 심평원 기관(한글 이름)이 그 영문 등록 기관과 같은 곳인가 (사이트·주소·전화) + 채널이 그 병원 것인가",
     "ambiguous_site": "넘어간 사이트·외국어 페이지·블로그가 그 병원 공식 채널인가",
     "aesthetic": "그 기관이 실제로 미용 시술을 하는가 (근거 용어가 자기 진료 안내에 있나)",
     "aesthetic_weak": "실제 미용 기관인데 빠졌는가 (누락률 추정)",
@@ -1006,8 +1085,10 @@ def wilson_upper(errors: int, n: int, z: float = 1.96) -> float:
     return (p + z * z / (2 * n) + z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
 
 
-def sample(seed: int | None = None, per: int = SAMPLE_PER, census: int = CENSUS_MAX, today: date | None = None) -> Path:
-    """층마다 무작위 표본 (20곳 이하 층은 전수). 시드를 같이 적어 다시 뽑을 수 있게 한다. 같은 표본은 다시 쓰지 않는다."""
+def sample(seed: int | None = None, per: int = SAMPLE_PER, census: int = CENSUS_MAX, today: date | None = None,
+           strata: set[str] | None = None) -> Path:
+    """층마다 무작위 표본 (20곳 이하 층은 전수). 시드를 같이 적어 다시 뽑을 수 있게 한다. 같은 표본은 다시 쓰지 않는다.
+    strata: 이 층만 뽑는다 (새로 생긴 층만 검증 — 다른 층은 이전 결과를 그대로 쓴다)."""
     entries = load_entries()
     if not entries:
         raise ContactError("모은 자료가 없습니다 — refresh·collect 먼저")
@@ -1020,6 +1101,8 @@ def sample(seed: int | None = None, per: int = SAMPLE_PER, census: int = CENSUS_
             groups[d["stratum"]].append(no)
     items = {}
     for s in sorted(groups):
+        if strata and s not in strata:
+            continue
         members = sorted(groups[s])
         for no in sorted(members if len(members) <= census else rng.sample(members, min(per, len(members)))):
             e, d = entries[no], derived[no]
@@ -1159,7 +1242,9 @@ def status_text() -> str:
     strata = Counter(d["stratum"] for d in derived.values() if d["stratum"])
     state = verify_state()
     visible = sum(_visible(no, d, state) for no, d in derived.items())
-    lines = [f"등록 병원 {len(entries)}곳 (목록 기준 {reg.get('as_of', '?')}, 유치업자 {reg.get('facilitator_count', 0)}곳 비교용)",
+    ko = load_json(ko_registry_file()) if ko_registry_file().exists() else {}
+    lines = [f"등록 병원 {len(entries)}곳 (목록 기준 {reg.get('as_of', '?')}, 유치업자 {reg.get('facilitator_count', 0)}곳 비교용"
+             + (f", 한글 명단 기준 {ko['as_of']} {ko['count']}곳)" if ko else ", 한글 명단 없음)"),
              "매칭: " + ", ".join(f"{k} {v}" for k, v in matches.most_common()) + " · 확실 근거: "
              + (", ".join(f"{k} {v}" for k, v in signals.most_common()) or "-"),
              f"수집: {len(collected)}곳 (" + (", ".join(f"{k} {v}" for k, v in sites.most_common()) or "-") + ")",
@@ -1194,10 +1279,11 @@ def registry_head() -> tuple[str, int]:
 def monthly_refresh() -> list[str]:
     data = refresh_registry()
     rows = refresh_hira()
+    ko_line = _ko_refresh_line()
     rebuild(data, rows)
     done = collect()
     return [f"🏥 등록 기관 채널 월간 갱신 — 목록 기준 {data['as_of']} · 등록 병원 {len(data['hospitals'])}곳 · 심평원 {len(rows)}곳",
-            "채널 수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"),
+            ko_line, "채널 수집: " + (", ".join(f"{k} {v}" for k, v in done.items()) or "새로 볼 곳 없음"),
             status_text().splitlines()[-1]]
 
 
@@ -1279,6 +1365,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("scheduled", help="크론: 둘째 월요일 월간 갱신·실패 재시도·2주 변동 점검")
     s = sub.add_parser("sample", help="층화 무작위 표본")
     s.add_argument("--seed", type=int)
+    s.add_argument("--stratum", nargs="+", help="이 층만 (예: match_ko)")
+    sub.add_parser("ko-registry", help="한글 등록 명단만 받아 매칭 다시 (심평원·등록 목록은 지난 자료)")
     v = sub.add_parser("verify")
     v.add_argument("action", nargs="?", default="list", choices=["list", "mark"])
     v.add_argument("ref", nargs="?")
@@ -1289,8 +1377,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "refresh":
         data = refresh_registry()
         rows = refresh_hira()
+        ko_line = _ko_refresh_line()
         rebuild(data, rows)
         print(f"등록 병원 {len(data['hospitals'])}곳 ({data['as_of']}) · 유치업자 {data['facilitator_count']}곳 · 심평원 {len(rows)}곳")
+        print(ko_line)
+        print(status_text())
+    elif args.cmd == "ko-registry":
+        data = refresh_ko_registry()
+        rebuild()
+        print(f"한글 등록 명단: 기준 {data['as_of']} · {data['count']}곳")
         print(status_text())
     elif args.cmd == "collect":
         done = collect(args.limit, args.force, args.workers)
@@ -1303,7 +1398,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(lines))
         return code
     elif args.cmd == "sample":
-        path = sample(args.seed)
+        path = sample(args.seed, strata=set(args.stratum) if args.stratum else None)
         data = load_json(path)
         print(f"{path.name}: 표본 {len(data['items'])}곳 (시드 {data['seed']}) - python -m pipeline.clinic_contacts verify")
     elif args.action == "mark":
