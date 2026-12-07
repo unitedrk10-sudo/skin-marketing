@@ -120,6 +120,50 @@ def test_match_needs_two_signals_for_certain():
     assert cc.match({"websites": [], "tel": "", "address": "", "region": "Seoul"}, idx) == {"status": "none"}
 
 
+def test_korean_registry_name_resolves_uncertain_matches():
+    rows = {"a": _hira("알파피부과의원", "서울특별시 서초구 강남대로 509", "02-111-2222"),
+            "b": _hira("베타의원", "서울특별시 서초구 강남대로 509", "02-999-0000"),
+            "c": _hira("감마피부과의원", "서울특별시 강남구 도산대로 111", "02-555-0000"),
+            "d": _hira("델타 피부과의원", "광주광역시 동구 금남로 1", "062-111-0000", sido="전남광주"),
+            "e": _hira("엡실론의원", "부산광역시 해운대구 해운대로 1", "051-111-0000", sido="부산"),
+            "f": _hira("엡실론의원", "부산광역시 해운대구 해운대로 1", "051-222-0000", sido="부산")}
+    ko = {"rows": [{"name": "베타의원", "region": "서울"}, {"name": "감마피부과의원", "region": "서울"},
+                   {"name": "델타피부과의원", "region": "광주"}, {"name": "엡실론의원", "region": "부산"},
+                   {"name": "알파피부과의원", "region": "부산"}]}                        # 같은 이름이라도 다른 시도
+    idx = cc.hira_index(rows, ko)
+    assert idx["registered"] == {"b", "c", "d", "e", "f"}                            # 띄어쓰기 무시, 광주 ⊂ 전남광주
+    building = {"websites": [], "tel": "", "address": "509, Gangnam-daero, Seocho-gu, Seoul", "region": "Seoul"}
+    assert cc.match(building, idx) == {"status": "certain", "hira": "b", "signals": ["address", "ko_registry"]}
+    phone_only = {"websites": [], "tel": "+82-2-555-0000", "address": "", "region": "Seoul"}
+    assert cc.match(phone_only, idx) == {"status": "certain", "hira": "c", "signals": ["ko_registry", "phone"]}
+    two_named = {"websites": [], "tel": "", "address": "1, Haeundae-ro, Haeundae-gu, Busan", "region": "Busan"}
+    assert cc.match(two_named, idx)["status"] == "multiple"                          # 명단에 있는 후보가 둘 → 그대로
+    assert cc.match(building, cc.hira_index(rows))["status"] == "multiple"           # 명단이 없으면 예전과 같다
+
+
+def test_korean_registry_fetch_drops_personal_and_facilitator_rows(cdir, monkeypatch):
+    monkeypatch.setenv("DATA_GO_KR_KEY", "test-key")
+    docs = {"paths": {"/3050000/v1/uddi:old": {"get": {"summary": "현황_20250722"}},
+                      "/3050000/v1/uddi:new": {"get": {"summary": "현황_20260721"}}}}
+    page = {"totalCount": 3, "data": [
+        {"번호": 1, "기관구분": "의원", "상호명": " 알파피부과의원 ", "대표자명": "홍길동", "지역": "서울", "상태": "유지"},
+        {"번호": 2, "기관구분": "유치사업자", "상호명": "베타트래블", "대표자명": "김철수", "지역": "서울", "상태": "유지"},
+        {"번호": 3, "기관구분": "병원", "상호명": "감마병원", "대표자명": "이영희", "지역": "부산", "상태": "유지"}]}
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        return docs if "oas/docs" in url else page
+    data = cc.refresh_ko_registry(get)
+    assert data["as_of"] == "20260721" and data["rows"] == [{"name": "알파피부과의원", "region": "서울"}, {"name": "감마병원", "region": "부산"}]
+    assert "uddi:new" in calls[1]
+    saved = cc.ko_registry_file().read_text(encoding="utf-8")
+    assert "홍길동" not in saved and "베타트래블" not in saved and "test-key" not in saved
+    calls.clear()
+    cc.refresh_ko_registry(get)
+    assert len(calls) == 1                                                            # 기준일이 같으면 목록만 보고 끝
+
+
 # ---- 병원 사이트에서 채널 찾기 ----
 
 HOME = """<html><head><title>Alpha Skin</title></head><body>
@@ -308,6 +352,18 @@ def test_not_collected_entries_are_never_included():
 def _save(entries):
     common.save_json(cc.registry_file(), {"as_of": "10. 2026", "hospitals": [], "facilitators": []})
     common.save_json(cc.contacts_file(), {"entries": entries})
+
+
+def test_korean_registry_matches_get_their_own_stratum_and_sample(cdir):
+    entries = {f"M-{i:03d}": _entry(f"M-{i:03d}", f"Clinic {i:03d}", [("kakao", f"https://pf.kakao.com/_{i}", "booking")]) for i in range(3)}
+    entries["M-001"]["match"]["signals"] = ["ko_registry", "phone"]
+    _save(entries)
+    d = cc.annotate(entries, hashes=set())
+    assert d["M-001"]["stratum"] == "match_ko" and d["M-000"]["stratum"] == "booking_messenger"
+    data = common.load_json(cc.sample(seed=1, strata={"match_ko"}))
+    assert list(data["items"]) == ["M-001"]                                        # 새 층만 뽑는다
+    cc.mark("M-001", "ok")
+    assert cc.verify_state()["strata"].keys() == {"match_ko"}
 
 
 def test_wilson_upper_bound():
