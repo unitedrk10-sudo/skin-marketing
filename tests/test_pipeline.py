@@ -4725,6 +4725,7 @@ def test_faq_schema_reads_bold_questions_and_table_refs_stay_in_cells():
     md2, _ = site_mod._numbered_sources("| Option | Downtime |\n|---|---|\n| Toning | 1 day [F1] |\n", facts)
     out = site_mod.render_markdown(md2)
     assert out.count("<td>") == 2 and "A &#124; B study" in out
+    assert '<div class="tscroll"><table>' in out and "</table></div>" in out  # 휴대폰: 넓은 표는 상자 안에서 가로 스크롤
 
 
 def test_waitlist_form_on_neutral_posts_only_with_privacy_note(site_env, sponsored, tmp_path, monkeypatch):
