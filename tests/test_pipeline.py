@@ -2092,6 +2092,10 @@ def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
     assert out.index("<strong>Alpha Derm") < out.index("<strong>Beta Clinic")              # 영문 A–Z 그대로
     assert '<form class="cfilter" id="cf" hidden>' in out and '<option value="busan">Busan</option>' in out
     assert 'data-r="busan" data-d="haeundaegu"' in out and '<span lang="ko">알파피부과의원</span>' in out
+    assert 'data-l="A"' in out and '<button type="button" data-l="B" aria-pressed="false">B</button>' in out  # 첫 글자로 거르기
+    assert site_mod.naver_map_url("알파피부과의원", "부산 해운대구 C") in out
+    assert site_mod.naver_map_url("가나의원", "경기도 성남시 분당구 판교역로 1, 3층 (백현동)").endswith(
+        urllib.parse.quote("가나의원 성남시 분당구"))                                       # 층·건물명 없이 상호 + 시·군·구
     assert 'href="tel:+8221112222" rel="nofollow noopener" aria-label' in out              # 전화는 추적기·새 창 없이
     assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
     assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out

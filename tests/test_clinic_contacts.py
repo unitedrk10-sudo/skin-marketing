@@ -243,6 +243,16 @@ def test_own_kakao_redirect_page_is_followed(cdir):
     cc.set_fetcher(_site({"https://f.example/": '<frameset><frame src="https://f.example/xe/" name="top"><frame src=""></frameset>',
                           "https://f.example/xe/": '<a href="https://pf.kakao.com/_frm">카카오톡</a>'}))
     assert [c["url"] for c in cc.collect_site("https://f.example/")["channels"]] == ["https://pf.kakao.com/_frm"]   # 프레임셋 첫 화면
+    sdk = "<script>Kakao.Channel.chat({ channelPublicId: '_sdk1' });</script>"
+    cc.set_fetcher(_site({"https://r.example/": '<!-- <script>document.location="./old.php";</script> --><script>document.location="/main.php";</script>',
+                          "https://r.example/main.php": sdk,
+                          "https://m.example/": '<meta http-equiv="refresh" content="0;url=https://newsite.test">',
+                          "https://newsite.test": "<script>Kakao.PlusFriend.createChatButton({ plusFriendId: '_sdk2' });</script>",
+                          "https://t.example/": "<script>if(top!=self) top.location=this.location;</script>" + sdk}))
+    assert [c["url"] for c in cc.collect_site("https://r.example/")["channels"]] == ["https://pf.kakao.com/_sdk1"]  # 스크립트로 넘기는 첫 화면
+    moved = cc.collect_site("https://m.example/")
+    assert [c["url"] for c in moved["channels"]] == ["https://pf.kakao.com/_sdk2"] and "redirect_offsite" in moved["flags"]
+    assert [c["url"] for c in cc.collect_site("https://t.example/")["channels"]] == ["https://pf.kakao.com/_sdk1"]  # 따옴표 없는 대입은 넘기기 아님
 
 
 def test_channel_url_fixes_from_sample_check():
