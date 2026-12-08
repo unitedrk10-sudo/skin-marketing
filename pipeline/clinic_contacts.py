@@ -565,12 +565,15 @@ def hira_index(rows: dict[str, dict], ko: dict | None = None) -> dict:
     for r in (ko or {}).get("rows", []):
         names[re.sub(r"\s", "", r["name"])].add(r.get("region", ""))
     idx["name"] = {cid: r.get("name", "") for cid, r in rows.items()}
+    idx["addr"] = {cid: address_key_ko(r.get("addr", ""), r.get("sido", "")) for cid, r in rows.items()}
     idx["registered"] = {cid for cid, r in rows.items()
                          if any(not g or g in r.get("sido", "") for g in names.get(re.sub(r"\s", "", r.get("name", "")), ()))}
     return idx
 
 
 NAME_MIN = 0.75  # 2026-12-07 첫 표본: 틀린 12곳은 모두 0.5 이하, 맞는 곳 중 이름이 같은 소리인 곳은 0.89~1.0
+NAME_SOUND_MIN = 0.65  # 2026-12-08 표본: 주소만 맞고 이름이 틀린 곳은 0.62 이하, 맞는 곳은 0.67 이상
+_DENTAL_EN = re.compile(r"\bdental\b", re.I)
 _NAME_EN = re.compile(r"plastic|surgery|dermatolog\w*|clinic|medical|hospital|aesthetic|skin|cent(?:er|re)|\bthe\b|\bof\b|\band\b|"
                       r"obstetrics|gynecology|women'?s|\beye\b|spine|dental|anesthesiology|seoul|gangnam|busan|jeju|branch", re.I)
 _NAME_KO = re.compile(r"성형외과|피부과|의원|병원|클리닉|산부인과|여성|안과|치과|강남|부산|서울|제주")
@@ -582,20 +585,43 @@ def _skeleton(text: str) -> str:
     return re.sub(r"[aeiouyw]", "", text)
 
 
-def name_similarity(name_en: str, name_ko: str) -> float:
-    """영문 등록 이름 ↔ 한글 이름(로마자)의 비슷한 정도 0~1. 진료과·지역 같은 흔한 말은 빼고 본다."""
+def _name_parts(name_en: str, name_ko: str) -> tuple[str, str]:
+    """비교할 두 글자열 — 진료과·지역 같은 흔한 말과 지점 이름은 빼고 한글은 로마자로."""
     branch = re.search(r"\s+(\S+)점$", name_ko)   # "○○의원 강서점" → 지점 이름은 양쪽에서 뺀다
     if branch:
         name_ko = name_ko[:branch.start()]
         name_en = re.sub(re.escape(romanize(branch[1])), " ", name_en, flags=re.I)
-    en = _skeleton(_NAME_EN.sub(" ", name_en))
-    ko = _skeleton(romanize(_NAME_KO.sub("", re.sub(r"\s", "", name_ko))))
+    return (re.sub(r"[^a-z]", "", _NAME_EN.sub(" ", name_en).lower()),
+            re.sub(r"[^a-z]", "", romanize(_NAME_KO.sub("", re.sub(r"\s", "", name_ko))).lower()))
+
+
+def name_similarity(name_en: str, name_ko: str) -> float:
+    """영문 등록 이름 ↔ 한글 이름(로마자)의 비슷한 정도 0~1 (자음 뼈대)."""
+    en, ko = (_skeleton(s) for s in _name_parts(name_en, name_ko))
     return difflib.SequenceMatcher(None, en, ko).ratio() if en and ko else 0.0
+
+
+def name_sound(name_en: str, name_ko: str) -> float:
+    """모음까지 넣은 소리의 비슷한 정도 0~1 — 뼈대만 보면 짧은 이름이 우연히 1.0 이 된다 (snow ↔ 샤인)."""
+    en, ko = _name_parts(name_en, name_ko)
+    return difflib.SequenceMatcher(None, en, ko).ratio() if en and ko else 0.0
+
+
+def name_only_certain(name_en: str, name_ko: str) -> bool:
+    """근거가 주소 하나뿐일 때 이름만으로 같은 기관으로 볼 수 있는가 (2026-12-08 표본 30곳 중 틀린 곳의 기준).
+    같은 건물에 병원이 여럿이라 뼈대 0.75 로는 모자란다 — 모음까지 같은 소리여야 하고, 심평원 자료에 없는
+    치과를 영문 이름이 가리키면 그 후보는 같은 건물의 다른 병원이다."""
+    if name_similarity(name_en, name_ko) < NAME_MIN or name_sound(name_en, name_ko) < NAME_SOUND_MIN:
+        return False
+    return not (_DENTAL_EN.search(name_en) and "치과" not in name_ko)
 
 
 def match(reg: dict, idx: dict) -> dict:
     """등록 기관 → 심평원 기관. 서로 다른 근거 2개 이상이 한 곳을 가리키면 certain, 근거 1개로 한 곳이면 weak,
     여러 곳이면 multiple, 없으면 none. certain 만 진료과목·한글 이름을 붙인다 (잘못 맞추면 다른 병원 채널이 붙는다).
+    후보 중 영문 이름과 한글 이름이 같은 소리인 곳이 딱 하나면 근거 하나만 맞아도 certain (signals 에 name, 2026-12-08
+    운영자 결정 — match_name 층으로 따로 검증한다). 전화·도메인이 맞은 후보는 뼈대만(name_similarity), 주소 하나만
+    맞은 후보는 더 엄한 기준(name_only_certain) — 같은 건물의 다른 병원을 고르기 쉽다.
     weak·multiple 이라도 후보 중 한글 등록 명단에 있는 곳이 딱 하나면 그곳으로 certain (signals 에 ko_registry —
     이름·시도만 보는 근거라 match_ko 층으로 따로 검증한다, 2026-12-07). 단 그 후보가 전화·도메인으로 맞았거나, 주소로만
     맞았으면 영문 이름과 한글 이름이 비슷해야 한다(name) — 첫 표본에서 주소+명단은 같은 건물의 다른 피부과·성형외과를
@@ -610,12 +636,19 @@ def match(reg: dict, idx: dict) -> dict:
     strong = sorted(c for c, s in votes.items() if len(s) >= 2)
     if len(strong) == 1:
         return {"status": "certain", "hira": strong[0], "signals": sorted(votes[strong[0]])}
-    named = [c for c in (strong or sorted(votes)) if c in idx.get("registered", ())
-             and (votes[c] & {"phone", "domain"} or name_similarity(reg.get("name_en", ""), idx["name"].get(c, "")) >= NAME_MIN)]
+    cands = strong or sorted(votes)
+    name_en = reg.get("name_en", "")
+    like = [c for c in cands if name_similarity(name_en, idx["name"].get(c, "")) >= NAME_MIN]
+    ko = [c for c in cands if c in idx.get("registered", ()) and (votes[c] & {"phone", "domain"} or c in like)]
+    if len(ko) == 1:
+        c = ko[0]
+        return {"status": "certain", "hira": c, "signals": sorted(votes[c] | {"ko_registry"} | ({"name"} if c in like else set()))}
+    # 주소가 양쪽에 다 있는데 다르면 이름이 같아도 다른 곳이다 (대표번호 1544·1899 를 지점이 같이 쓴다 — 2026-12-08 표본)
+    addr_en = keys["address"][0]
+    named = [c for c in like if not (addr_en and idx["addr"].get(c) and idx["addr"][c] != addr_en)
+             and (votes[c] & {"phone", "domain"} or name_only_certain(name_en, idx["name"].get(c, "")))]
     if len(named) == 1:
-        c = named[0]
-        extra = {"ko_registry"} | (set() if votes[c] & {"phone", "domain"} else {"name"})
-        return {"status": "certain", "hira": c, "signals": sorted(votes[c] | extra)}
+        return {"status": "certain", "hira": named[0], "signals": sorted(votes[named[0]] | {"name"})}
     if not strong and len(votes) == 1:
         (cid, signals), = votes.items()
         return {"status": "weak", "hira": cid, "signals": sorted(signals)}
@@ -1084,6 +1117,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
         flags.add("match_weak")
     if "ko_registry" in m.get("signals", []):
         flags.add("match_ko")
+    elif "name" in m.get("signals", []):
+        flags.add("match_name")
     if site and site.get("url") and site["url"] == (e.get("naver") or {}).get("url"):
         flags.add("naver_site")
     subjects = sorted((e.get("hira") or {}).get("subjects", [])) if m["status"] == "certain" else []
@@ -1162,6 +1197,8 @@ def stratum(d: dict) -> str | None:
     roles = {c["role"] for c in d["channels"]}
     if "match_ko" in flags:
         return "match_ko"   # 한글 명단 이름으로 정한 매칭 — 채널 종류와 상관없이 매칭부터 따로 검증
+    if "match_name" in flags:
+        return "match_name"  # 주소 하나 + 이름 소리로 정한 매칭 — 같은 건물 다른 병원일 수 있어 따로 검증
     if "naver_site" in flags:
         return "naver_site"  # 네이버 지역 검색이 준 홈페이지 — 그 병원 사이트가 맞는지부터 따로 검증
     if flags & {"shared_number", "chain"}:
@@ -1185,6 +1222,7 @@ CHECKS = {  # 층마다 사람이 확인할 것 (기획서 6장)
     "shared": "같은 채널을 쓰는 다른 등록 기관이 같은 브랜드 체인인가 (대행업체 아님)",
     "match_weak": "매칭 후보가 그 등록 기관이 맞는가 (표시하지 않는 층 — 매칭 규칙 점검용)",
     "match_ko": "한글 등록 명단 이름으로 고른 심평원 기관(한글 이름)이 그 영문 등록 기관과 같은 곳인가 (사이트·주소·전화) + 채널이 그 병원 것인가",
+    "match_name": "근거 하나(주소·전화)뿐인 매칭을 영문·한글 이름이 같은 소리라서 확실로 본 곳 — 같은 건물의 다른 병원이 아닌가 (사이트 상호·주소) + 채널이 그 병원 것인가",
     "naver_site": "네이버 지역 검색으로 찾은 홈페이지가 그 병원(이름·주소·전화) 공식 사이트이고 채널이 그 병원 것인가",
     "ambiguous_site": "넘어간 사이트·외국어 페이지·블로그가 그 병원 공식 채널인가",
     "aesthetic": "그 기관이 실제로 미용 시술을 하는가 (근거 용어가 자기 진료 안내에 있나)",

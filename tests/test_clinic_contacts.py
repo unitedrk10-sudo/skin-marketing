@@ -138,9 +138,11 @@ def test_korean_registry_name_resolves_uncertain_matches():
     assert cc.match(other_in_building, idx)["status"] == "multiple"                  # 주소+명단만으로는 정하지 않는다
     phone_only = {"websites": [], "tel": "+82-2-555-0000", "address": "", "region": "Seoul"}
     assert cc.match(phone_only, idx) == {"status": "certain", "hira": "c", "signals": ["ko_registry", "phone"]}
-    two_named = {"websites": [], "tel": "", "address": "1, Haeundae-ro, Haeundae-gu, Busan", "region": "Busan"}
-    assert cc.match(two_named, idx)["status"] == "multiple"                          # 명단에 있는 후보가 둘 → 그대로
-    assert cc.match(building, cc.hira_index(rows))["status"] == "multiple"           # 명단이 없으면 예전과 같다
+    two_named = {"name_en": "Epsilon Clinic", "websites": [], "tel": "", "address": "1, Haeundae-ro, Haeundae-gu, Busan", "region": "Busan"}
+    assert cc.match(two_named, idx)["status"] == "multiple"                          # 이름이 같은 후보가 둘 → 그대로
+    # 명단에 없어도 이름이 같은 소리인 후보가 하나면 주소 하나만으로 certain (2026-12-08 운영자 결정, match_name 층)
+    assert cc.match(building, cc.hira_index(rows)) == {"status": "certain", "hira": "b", "signals": ["address", "name"]}
+    assert cc.match(other_in_building, cc.hira_index(rows))["status"] == "multiple"
 
 
 @pytest.mark.parametrize("en, ko, same", [
@@ -154,6 +156,17 @@ def test_korean_registry_name_resolves_uncertain_matches():
 ])
 def test_name_similarity_separates_same_and_other_clinics(en, ko, same):
     assert (cc.name_similarity(en, ko) >= cc.NAME_MIN) is same
+
+
+@pytest.mark.parametrize("en, ko, ok", [
+    ("Barun clinic", "바른의원", True),
+    ("Rowan clinic", "리운의원", False),            # 자음 뼈대만 같다 (ln) — 모음까지 보면 다른 이름
+    ("Suda Dental Clinic", "수다의원", False),      # 치과는 심평원 자료에 없다 → 같은 건물의 다른 병원
+    ("Suda Dental Clinic", "수다치과의원", True),
+])
+def test_address_only_match_needs_sound_and_same_specialty(en, ko, ok):
+    assert cc.name_similarity(en, ko) >= cc.NAME_MIN                                 # 뼈대는 넷 다 통과
+    assert cc.name_only_certain(en, ko) is ok
 
 
 def test_korean_registry_fetch_drops_personal_and_facilitator_rows(cdir, monkeypatch):
@@ -392,9 +405,11 @@ def _save(entries):
 def test_korean_registry_matches_get_their_own_stratum_and_sample(cdir):
     entries = {f"M-{i:03d}": _entry(f"M-{i:03d}", f"Clinic {i:03d}", [("kakao", f"https://pf.kakao.com/_{i}", "booking")]) for i in range(3)}
     entries["M-001"]["match"]["signals"] = ["ko_registry", "phone"]
+    entries["M-002"]["match"]["signals"] = ["address", "name"]
     _save(entries)
     d = cc.annotate(entries, hashes=set())
     assert d["M-001"]["stratum"] == "match_ko" and d["M-000"]["stratum"] == "booking_messenger"
+    assert d["M-002"]["stratum"] == "match_name"
     data = common.load_json(cc.sample(seed=1, strata={"match_ko"}))
     assert list(data["items"]) == ["M-001"]                                        # 새 층만 뽑는다
     cc.mark("M-001", "ok")
