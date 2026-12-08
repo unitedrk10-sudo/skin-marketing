@@ -1904,9 +1904,13 @@ def deploy() -> str:
     pinged = indexnow(cfg, [f"{base}/{s}/" for s in ping] + ([f"{base}/"] if ping else []))
     save_json(state_file(), {"hash": result["hash"], "slugs": result["slugs"], "deployed_at": datetime.now(timezone.utc).isoformat(),
                              "indexnow": bool(state.get("indexnow") or pinged)})
+    changed_posts = [s for s in result["changed"] if s not in new]
+    if not (new or changed_posts):   # 글이 그대로면 알리지 않는다 (2026-12-08) — 배포는 하되 하루 몇 번씩 가던 빈 알림을 없앤다
+        log.info("배포 완료 (글 변화 없음): 글 %d개", result["posts"])
+        return ""
     lines = [f"🌐 블로그 업데이트: 글 {result['posts']}개 (스폰서 {result['sponsored']})"]
     lines += [f"- 새 글: {base}/{s}/" for s in new]
-    lines += [f"- 수정: {base}/{s}/" for s in result["changed"] if s not in new]
+    lines += [f"- 수정: {base}/{s}/" for s in changed_posts]
     return "\n".join(lines + ([pinged] if pinged else []))
 
 

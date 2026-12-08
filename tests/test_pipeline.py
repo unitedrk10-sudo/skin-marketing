@@ -1375,6 +1375,9 @@ def test_site_deploy_only_when_changed(site_env, monkeypatch):
     assert "deploy" in calls[0] and "--assets" in calls[0] and "pages" not in calls[0]  # Workers 정적 자산 배포
     assert calls[0][calls[0].index("--name") + 1] == common.load_yaml("site.yaml")["cloudflare_project"]
     assert site_mod.deploy() == "" and len(calls) == 1  # 바뀐 것 없음 → 배포·알림 없음
+    built = site_mod.build()                               # 글은 그대로고 화면(CSS 등)만 바뀐 배포
+    monkeypatch.setattr(site_mod, "build", lambda: {**built, "hash": built["hash"] + "x"})
+    assert site_mod.deploy() == "" and len(calls) == 2     # 배포는 하되 글이 그대로면 알리지 않는다 (2026-12-08)
 
 
 # ---- 초기 주제 목록 (seed) ----
