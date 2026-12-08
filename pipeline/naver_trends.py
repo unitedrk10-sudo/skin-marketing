@@ -386,13 +386,17 @@ that treatment's own search interest. The 12-month line shows each treatment's o
 genders. The API returns relative values, not search counts, and compares five topics at a time, so one topic is included in every request and used
 to put all {n} on a single scale. Rankings cover only the {n} treatments on this list; it is not a ranking of every treatment in Korea.
 Data for {esc(label)} retrieved {esc(data["fetched_at"][:10])}.</p>
-<p class="meta">Source: <a href="{SOURCE_URL}" rel="noopener">NAVER DataLab</a> search trend data, processed by {esc(cfg["name"])}. NAVER is a
-trademark of NAVER Corp. {esc(cfg["name"])} is not affiliated with NAVER.</p>
+<p class="meta" id="terms">Source: <a href="{SOURCE_URL}" rel="noopener">NAVER DataLab</a> search trend data, processed by {esc(cfg["name"])}. NAVER is a
+trademark of NAVER Corp. {esc(cfg["name"])} is not affiliated with NAVER. You may quote the rankings and index figures on this page with credit to
+{esc(cfg["name"])} and NAVER DataLab; we do not publish or redistribute the underlying NAVER data.</p>
 {archive}</div>"""
     base = base_url(cfg)
     jsonld = [{"@context": "https://schema.org", "@type": "Dataset", "name": title, "description": summary, "url": f"{base}{path}",
                "temporalCoverage": data["month"], "dateModified": data["fetched_at"][:10], "spatialCoverage": "South Korea",
                "isBasedOn": SOURCE_URL, "measurementTechnique": "Relative search interest on NAVER (most-searched treatment = 100)",
+               # 구조화된 데이터 Dataset 의 권장 항목 (2026-12-08 구글 콘솔 "license 입력란이 누락되었습니다").
+               # 네이버에서 받은 수치라 CC 라이선스를 붙이지 않고, 쓸 수 있는 범위를 적은 페이지 안 문단을 가리킨다
+               "license": f"{base}{path}#terms",
                "creator": {"@type": "Organization", "name": cfg["name"], "url": f"{base}/"}}]
     return page(cfg, f"{title} | {cfg['name']}", body, path=path, description=summary, jsonld=jsonld)
 
