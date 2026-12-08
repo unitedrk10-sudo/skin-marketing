@@ -1254,6 +1254,8 @@ def test_naver_trends_rank_page_and_post_line(site_env, tmp_path, monkeypatch):
     assert "Search interest is not treatment volume" in page and "NAVER DataLab" in page and "리쥬란" in page
     assert "Related guides" in page and "Our guides" not in page  # 사후관리 글도 붙으니 "관련 글" (2026-11-21)
     assert ".csv" not in page and f'href="/trends/{months[-2]}/"' in page                # 원자료 내려받기 없음, 지난 달 링크
+    assert '"license": "https://skinbound.example/trends/#terms"' in page and 'id="terms"' in page   # Dataset 권장 항목
+    assert "we do not publish or redistribute the underlying NAVER data" in page
     assert (dist / "trends" / months[-2] / "index.html").exists()
     assert "https://skinbound.example/trends/" in (dist / "sitemap.xml").read_text(encoding="utf-8")
     assert "Korea treatment search trends" in (dist / "llms.txt").read_text(encoding="utf-8")
