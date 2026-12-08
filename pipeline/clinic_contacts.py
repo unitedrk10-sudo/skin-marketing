@@ -208,6 +208,20 @@ def norm_phone(text: str) -> str:
     return d if 9 <= len(d) <= 11 else ""
 
 
+AREA_CODE = {"서울": "02", "경기": "031", "인천": "032", "강원": "033", "충남": "041", "대전": "042", "충북": "043",
+             "부산": "051", "울산": "052", "대구": "053", "경남": "055", "전남": "061", "전남광주": "062", "전북": "063",
+             "경북": "054", "제주": "064", "세종시": "044"}
+
+
+def phone_in_region(raw: str, sido: str) -> bool:
+    """그 지역 유선번호인가. 지역번호가 없는 번호(대표·인터넷·8자리)는 판단하지 않고 그대로 통과시킨다."""
+    d = norm_phone(raw)
+    code = AREA_CODE.get(sido)
+    if not (d and code) or len(d) < 9 or not re.fullmatch(r"0[2-6][0-9]?", d[:3] if d[1] != "2" else d[:2]):
+        return True
+    return d.startswith(code)
+
+
 def phone_link(raw: str) -> tuple[str, str] | None:
     """(tel: 주소, 표시 글자). 휴대전화(010)로 보이는 번호는 내지 않는다 (개인 번호일 수 있다)."""
     d = norm_phone(raw)
@@ -1168,7 +1182,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
             flags.add("facilitator")
         elif phone.startswith("01"):
             flags.add("mobile_number")
-        elif (link := phone_link(reg.get("tel", ""))) and not shared("p:" + phone):
+        elif (link := phone_link(reg.get("tel", ""))) and not shared("p:" + phone) and phone_in_region(
+                phone, (e.get("hira") or {}).get("sido", "")):
             shown.append({"type": "tel", "url": link[0], "label": link[1], "role": "phone", "found_on": REGISTRY, "how": "registry"})
         elif m["status"] == "certain" and (link := phone_link((e.get("hira") or {}).get("tel", ""))):
             shown.append({"type": "tel", "url": link[0], "label": link[1], "role": "phone", "found_on": "HIRA", "how": "hira"})

@@ -543,6 +543,18 @@ margin-left:3px;text-decoration:none;white-space:nowrap}
 .adcard{margin:1.2em 0;padding:.7em 1em;border:1px dashed var(--line);border-radius:4px;font-size:15px;background:var(--surface)}
 .reg{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:0 7px;font-size:12px;color:var(--muted)}
 .contacts{margin:.15em 0 .5em;font-size:14px}.cfilter{display:flex;gap:16px;flex-wrap:wrap;margin:1em 0}
+/* 채널 종류 표시 (2026-12-08) — 글자 이름 앞에 작은 색 칸. 그림 파일 없이 CSS 로만 (목록 한 쪽에 2천 줄) */
+.contacts a[data-i]::before{content:attr(data-i);display:inline-block;width:17px;height:17px;margin-right:4px;
+border-radius:4px;font:700 11px/17px system-ui,sans-serif;text-align:center;vertical-align:-3px;color:var(--bg);background:var(--ink)}
+.contacts a[data-i="K"]::before{background:#fee500;color:#3c1e1e}    /* 카카오톡 */
+.contacts a[data-i="L"]::before{background:#06c755;color:#fff}       /* LINE */
+.contacts a[data-i="W"]::before{background:#25d366;color:#fff}       /* WhatsApp */
+.contacts a[data-i="我"]::before{background:#07c160;color:#fff;font-size:10px}  /* WeChat */
+.contacts a[data-i="N"]::before{background:#03c75a;color:#fff}       /* 네이버 예약 */
+.contacts a[data-i="I"]::before{background:#e1306c;color:#fff}       /* 인스타그램 */
+/* 브랜드가 없는 것(예약 페이지·양식·전화·이메일)은 칸 없이 기호만 */
+.contacts a[data-i="📅"]::before,.contacts a[data-i="✉"]::before,.contacts a[data-i="☎"]::before{
+background:none;color:inherit;width:auto;font-size:13px;vertical-align:baseline}
 .cfilter select{font:inherit;padding:4px 8px;max-width:100%}.az{display:flex;flex-wrap:wrap;gap:4px;width:100%}
 .az button{font:inherit;font-size:14px;min-width:36px;min-height:36px;padding:2px 6px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:4px;cursor:pointer}
 .az button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.clist{padding-left:1.4em}.clist li{margin:.7em 0}
@@ -825,6 +837,8 @@ def naver_map_url(name: str, addr: str) -> str:
 CONTACT_LABEL = {"naver_booking": "Naver booking", "site_booking": "booking page", "kakao": "KakaoTalk", "whatsapp": "WhatsApp",
                  "line": "LINE", "site_form": "inquiry form", "instagram": "Instagram", "wechat": "WeChat", "email": "email"}
 CONTACT_ROLE = {"booking": "booking", "consult": "consultation", "sns": "social media", "phone": "international desk"}
+CONTACT_ICON = {"kakao": "K", "line": "L", "whatsapp": "W", "wechat": "我", "naver_booking": "N", "instagram": "I",
+                "site_booking": "📅", "site_form": "✉", "tel": "☎", "email": "✉"}   # 색은 CSS (.contacts a[data-i])
 CONTACT_NOTE = ("We do not book, arrange or receive any information about your contact with a clinic. "
                 "Contact links are not shown to visitors in Korea.")
 
@@ -839,8 +853,9 @@ def contact_row_html(entry: dict, urls: dict[str, str] | None = None) -> str:
         label = c.get("label") if c["type"] == "tel" else CONTACT_LABEL[c["type"]]
         href = c["url"] if direct else (urls or {}).get(f"{entry['no']}:{c['type']}") or c["url"]
         target = "" if direct else ' target="_blank"'
+        icon = f' data-i="{CONTACT_ICON[c["type"]]}"' if c["type"] in CONTACT_ICON else ""
         groups.setdefault(c["role"], []).append(
-            f'<a href="{esc(href)}" rel="nofollow noopener"{target} aria-label="{esc(entry["name_en"])}: {esc(label)}">{esc(label)}</a>')
+            f'<a href="{esc(href)}" rel="nofollow noopener"{target}{icon} aria-label="{esc(entry["name_en"])}: {esc(label)}">{esc(label)}</a>')
     if not groups:
         return ""
     parts = " · ".join(" · ".join(links) + f" ({CONTACT_ROLE[role]})" for role, links in groups.items())

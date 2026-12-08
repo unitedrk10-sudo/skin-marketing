@@ -97,6 +97,13 @@ def test_phone_normalized_and_mobile_never_linked():
     assert cc.norm_phone("1588-1234") == "15881234"
 
 
+def test_phone_outside_its_region_is_not_shown():
+    assert cc.phone_in_region("02-6951-5761", "서울") and cc.phone_in_region("051-862-0102", "부산")
+    assert not cc.phone_in_region("031-248-7730", "서울")            # 2026-12-08: 강남 기관에 경기 번호가 적혀 있었다
+    for raw in ("1588-1234", "070-4333-8276", "0507-1396-5012", "546-3491"):
+        assert cc.phone_in_region(raw, "서울")                        # 지역번호가 없는 번호는 판단하지 않는다
+
+
 # ---- 매칭 ----
 
 def _hira(name, addr, tel="", url="", sido="서울", subjects=("14",)):
