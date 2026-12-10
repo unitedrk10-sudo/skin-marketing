@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import IO
 
 from pipeline import llm
-from pipeline.common import content_dir, get_logger, load_json, load_yaml, now_iso, run_cli, save_json
+from pipeline.common import content_dir, get_logger, load_env_file, load_json, load_yaml, now_iso, run_cli, save_json
 
 log = get_logger("worker")
 
@@ -452,6 +452,7 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 터미널에서 직접 돌릴 때도 LLM·알림 키를 읽게 (크론은 스크립트가 이미 넣어 준다)
     parser = argparse.ArgumentParser(description="Hermes 작업 워커")
     sub = parser.add_subparsers(dest="cmd", required=True)
     rd = sub.add_parser("request-drafts")
