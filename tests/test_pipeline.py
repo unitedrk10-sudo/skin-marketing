@@ -623,8 +623,9 @@ def test_review_message_readable_on_phone(env):
     first, second = _two_reviewed_drafts(env)
     msg = human_mod.list_message("drafts")
     assert "🎬 대본:" in msg and "· Rejuran uses polynucleotides." in msg  # 대본 전문
-    assert "📝 블로그: Rejuran explained — What it is" in msg
     assert "⚠️ [?/minor] x" in msg  # 걸린 항목을 메시지에서 바로
+    # 2026-12-10 운영자 요청: 전문은 첨부로 가므로 제목·구성 요약은 메시지에 넣지 않는다
+    assert "📝 블로그:" not in msg and "What it is" not in msg
     assert "script.md" not in msg  # PC 경로 대신 첨부
     media = re.findall(r"^MEDIA:`(.+)`$", msg, re.M)
     assert len(media) == 2 and all(Path(m).exists() for m in media)
