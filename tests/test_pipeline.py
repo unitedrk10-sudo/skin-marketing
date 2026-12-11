@@ -272,6 +272,42 @@ def test_facts_kept_only_when_quote_is_on_the_page(env):
     assert facts[0]["url"] == URL and facts[0]["source_title"] == "PubMed"
 
 
+def test_revision_keeps_the_sources_the_last_draft_cited():
+    """수정은 출처를 새로 검색한다 — 인용했던 출처가 빠지면 그 내용이 통째로 사라진다 (2026-12-10)."""
+    draft_mod = importlib.import_module("pipeline.02_draft")
+    old = {"blog": {"markdown": "Numbing cream is applied for 30 minutes [F1]. It works [F2]."},
+           "facts": [{"id": "F1", "url": "https://pmc.example/pain"},
+                     {"id": "F2", "url": "https://pmc.example/how"},
+                     {"id": "F9", "url": "https://pmc.example/unused"}],
+           "sources": [{"url": "https://pmc.example/pain", "title": "Pain"},
+                       {"url": "https://pmc.example/how", "title": "How"},
+                       {"url": "https://pmc.example/unused", "title": "Unused"}]}
+    assert [s["url"] for s in draft_mod.used_sources(old)] == ["https://pmc.example/pain", "https://pmc.example/how"]
+    assert draft_mod.used_sources(None) == []
+    assert "Numbing cream is applied" in draft_mod._previous(old)
+    assert draft_mod._previous(None) == ""
+
+
+def test_reference_list_is_dropped_from_fetched_page():
+    """논문 끝 참고문헌은 사실이 없는데 본문의 30% 가까이 차지한다 (2026-12-10)."""
+    body = "Safety Profile. Mild erythema resolved spontaneously. " * 200
+    refs = "References 1. Arora G. Biorevitalization 2021 doi:10.1 " + "2. Kim S. Skin boosters 2022 doi:10.2 " * 60
+    assert web.trim_references(body + refs) == body.rstrip()
+    plain = "We follow the references below for sun care advice. " * 50
+    assert web.trim_references(plain) == plain
+
+
+def test_long_page_excerpt_keeps_safety_section():
+    """논문의 방법·안전성 절은 뒤에 있다 — 앞에서 자르면 마취·이상반응을 못 본다 (2026-12-10)."""
+    tail = "Mild events such as transient erythema resolved spontaneously without treatment."
+    page = "intro. " * 4000 + tail + " end. " * 500
+    assert len(page) > 12000
+    out = web.excerpt(page, 12000)
+    assert tail in out and len(out) <= 12000
+    short = "no cue words here. " * 10
+    assert web.excerpt(short, 12000) == short
+
+
 def test_quote_matching_ignores_typography():
     page = "Patients may experience “mild” swelling —\nusually for 1–3 days."
     assert web.quote_in_page('Patients may experience "mild" swelling - usually for 1-3 days', page)
