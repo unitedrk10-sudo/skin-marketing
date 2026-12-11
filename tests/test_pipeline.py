@@ -1414,6 +1414,9 @@ def test_site_deploy_only_when_changed(site_env, monkeypatch):
     assert "deploy" in calls[0] and "--assets" in calls[0] and "pages" not in calls[0]  # Workers 정적 자산 배포
     assert calls[0][calls[0].index("--name") + 1] == common.load_yaml("site.yaml")["cloudflare_project"]
     assert site_mod.deploy() == "" and len(calls) == 1  # 바뀐 것 없음 → 배포·알림 없음
+    built = site_mod.build()                               # 글은 그대로고 화면(CSS 등)만 바뀐 배포
+    monkeypatch.setattr(site_mod, "build", lambda: {**built, "hash": built["hash"] + "x"})
+    assert site_mod.deploy() == "" and len(calls) == 2     # 배포는 하되 글이 그대로면 알리지 않는다 (2026-12-08)
 
 
 # ---- 초기 주제 목록 (seed) ----
@@ -2106,6 +2109,8 @@ def test_route_list_registry_channels_only_when_switched_on(env, tmp_path, monke
     assert '<p class="contacts" data-geo-ad hidden>Glow Skin Clinic: ' in row               # 한국 방문자에게는 숨김
     assert row.index("Naver booking") < row.index("KakaoTalk") < row.index("WhatsApp")      # 예약 → 상담
     assert "(booking)" in row and "(consultation)" in row and 'aria-label="Glow Skin Clinic: KakaoTalk"' in row
+    assert 'data-i="K" aria-label="Glow Skin Clinic: KakaoTalk">KakaoTalk</a>' in row        # 종류 표시 (글자 이름은 그대로)
+    assert '.contacts a[data-i="K"]::before{background:#fee500' in on
     assert 'href="https://go.example/k1?s=blog"' in row and 'href="https://wa.me/8221234567"' in row
     near = on[on.index("<li>가까운피부과의원"):start]
     assert "contacts" not in near and "Listed in" not in near                               # 등록 기관만
@@ -2135,7 +2140,7 @@ def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
     assert site_mod.naver_map_url("알파피부과의원", "부산 해운대구 C") in out
     assert site_mod.naver_map_url("가나의원", "경기도 성남시 분당구 판교역로 1, 3층 (백현동)").endswith(
         urllib.parse.quote("가나의원 성남시 분당구"))                                       # 층·건물명 없이 상호 + 시·군·구
-    assert 'href="tel:+8221112222" rel="nofollow noopener" aria-label' in out              # 전화는 추적기·새 창 없이
+    assert 'href="tel:+8221112222" rel="nofollow noopener" data-i="☎" aria-label' in out   # 전화는 추적기·새 창 없이
     assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
     assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out
     assert site_mod.registry_month("10. 2026") == "October 2026" and site_mod.registry_month("") == "-"
