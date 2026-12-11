@@ -272,6 +272,42 @@ def test_facts_kept_only_when_quote_is_on_the_page(env):
     assert facts[0]["url"] == URL and facts[0]["source_title"] == "PubMed"
 
 
+def test_revision_keeps_the_sources_the_last_draft_cited():
+    """수정은 출처를 새로 검색한다 — 인용했던 출처가 빠지면 그 내용이 통째로 사라진다 (2026-12-10)."""
+    draft_mod = importlib.import_module("pipeline.02_draft")
+    old = {"blog": {"markdown": "Numbing cream is applied for 30 minutes [F1]. It works [F2]."},
+           "facts": [{"id": "F1", "url": "https://pmc.example/pain"},
+                     {"id": "F2", "url": "https://pmc.example/how"},
+                     {"id": "F9", "url": "https://pmc.example/unused"}],
+           "sources": [{"url": "https://pmc.example/pain", "title": "Pain"},
+                       {"url": "https://pmc.example/how", "title": "How"},
+                       {"url": "https://pmc.example/unused", "title": "Unused"}]}
+    assert [s["url"] for s in draft_mod.used_sources(old)] == ["https://pmc.example/pain", "https://pmc.example/how"]
+    assert draft_mod.used_sources(None) == []
+    assert "Numbing cream is applied" in draft_mod._previous(old)
+    assert draft_mod._previous(None) == ""
+
+
+def test_reference_list_is_dropped_from_fetched_page():
+    """논문 끝 참고문헌은 사실이 없는데 본문의 30% 가까이 차지한다 (2026-12-10)."""
+    body = "Safety Profile. Mild erythema resolved spontaneously. " * 200
+    refs = "References 1. Arora G. Biorevitalization 2021 doi:10.1 " + "2. Kim S. Skin boosters 2022 doi:10.2 " * 60
+    assert web.trim_references(body + refs) == body.rstrip()
+    plain = "We follow the references below for sun care advice. " * 50
+    assert web.trim_references(plain) == plain
+
+
+def test_long_page_excerpt_keeps_safety_section():
+    """논문의 방법·안전성 절은 뒤에 있다 — 앞에서 자르면 마취·이상반응을 못 본다 (2026-12-10)."""
+    tail = "Mild events such as transient erythema resolved spontaneously without treatment."
+    page = "intro. " * 4000 + tail + " end. " * 500
+    assert len(page) > 12000
+    out = web.excerpt(page, 12000)
+    assert tail in out and len(out) <= 12000
+    short = "no cue words here. " * 10
+    assert web.excerpt(short, 12000) == short
+
+
 def test_quote_matching_ignores_typography():
     page = "Patients may experience “mild” swelling —\nusually for 1–3 days."
     assert web.quote_in_page('Patients may experience "mild" swelling - usually for 1-3 days', page)
@@ -587,14 +623,15 @@ def test_review_message_readable_on_phone(env):
     first, second = _two_reviewed_drafts(env)
     msg = human_mod.list_message("drafts")
     assert "🎬 대본:" in msg and "· Rejuran uses polynucleotides." in msg  # 대본 전문
-    assert "📝 블로그: Rejuran explained — What it is" in msg
     assert "⚠️ [?/minor] x" in msg  # 걸린 항목을 메시지에서 바로
+    # 2026-12-10 운영자 요청: 전문은 첨부로 가므로 제목·구성 요약은 메시지에 넣지 않는다
+    assert "📝 블로그:" not in msg and "What it is" not in msg
     assert "script.md" not in msg  # PC 경로 대신 첨부
     media = re.findall(r"^MEDIA:`(.+)`$", msg, re.M)
     assert len(media) == 2 and all(Path(m).exists() for m in media)
     doc = Path(media[1]).read_text(encoding="utf-8")
     assert doc.startswith(f"# [W40-02] {second}") and "## 검수에서 걸린 항목" in doc and "## 블로그" in doc
-    assert f"> {QUOTE}" in doc and URL in doc  # 사실별 원문 인용·출처
+    assert f"> {QUOTE}" not in doc and URL not in doc  # 2026-11-26: 링크 주석 없이 글만
 
 
 def test_approved_draft_can_be_withdrawn_before_publishing(env):
@@ -861,7 +898,7 @@ def test_worker_sends_each_draft_then_summary(worker_env):
     assert sent[0].startswith("[초안 1/2 · 글번호 W40-01]") and "🎬 숏폼 대본" in sent[0] and "📝 블로그: Rejuran explained" in sent[0]
     # 남은 지적 → 의료 문장과 출처 → 대본 순, 블로그 전문은 요청할 때만
     assert sent[0].index("🔎 남은 지적") < sent[0].index("🩺 의료 정보 확인") < sent[0].index("🎬 숏폼 대본")
-    assert f"• It uses polynucleotides.\n   ↳ {URL}" in sent[0] and f"• (대본) Rejuran uses polynucleotides.\n   ↳ {URL}" in sent[0]
+    assert "• It uses polynucleotides." in sent[0] and "• (대본) Rejuran uses polynucleotides." in sent[0] and f"↳ {URL}" not in sent[0]
     assert "Results vary; ask a licensed doctor." not in sent[0] and "`1번 블로그 보여줘`" in sent[0]
     assert "↑ 초안 전문은 위 메시지에" in message and "MEDIA:" not in message and "🎬" not in message  # 요약만
     assert "1. [W40-01] What is Rejuran?" in message
@@ -1252,7 +1289,10 @@ def test_naver_trends_rank_page_and_post_line(site_env, tmp_path, monkeypatch):
     page = (dist / "trends" / "index.html").read_text(encoding="utf-8")
     assert nt.month_label(months[-1]) in page and '<a href="/rejuran/">Rejuran explained</a>' in page     # 순위 → 우리 글
     assert "Search interest is not treatment volume" in page and "NAVER DataLab" in page and "리쥬란" in page
+    assert "Related guides" in page and "Our guides" not in page  # 사후관리 글도 붙으니 "관련 글" (2026-11-21)
     assert ".csv" not in page and f'href="/trends/{months[-2]}/"' in page                # 원자료 내려받기 없음, 지난 달 링크
+    assert '"license": "https://skinbound.example/trends/#terms"' in page and 'id="terms"' in page   # Dataset 권장 항목
+    assert "we do not publish or redistribute the underlying NAVER data" in page
     assert (dist / "trends" / months[-2] / "index.html").exists()
     assert "https://skinbound.example/trends/" in (dist / "sitemap.xml").read_text(encoding="utf-8")
     assert "Korea treatment search trends" in (dist / "llms.txt").read_text(encoding="utf-8")
@@ -1374,6 +1414,9 @@ def test_site_deploy_only_when_changed(site_env, monkeypatch):
     assert "deploy" in calls[0] and "--assets" in calls[0] and "pages" not in calls[0]  # Workers 정적 자산 배포
     assert calls[0][calls[0].index("--name") + 1] == common.load_yaml("site.yaml")["cloudflare_project"]
     assert site_mod.deploy() == "" and len(calls) == 1  # 바뀐 것 없음 → 배포·알림 없음
+    built = site_mod.build()                               # 글은 그대로고 화면(CSS 등)만 바뀐 배포
+    monkeypatch.setattr(site_mod, "build", lambda: {**built, "hash": built["hash"] + "x"})
+    assert site_mod.deploy() == "" and len(calls) == 2     # 배포는 하되 글이 그대로면 알리지 않는다 (2026-12-08)
 
 
 # ---- 초기 주제 목록 (seed) ----
@@ -1687,9 +1730,11 @@ def test_travel_topics_compete_on_attraction_demand(env):
 
 
 def test_weekly_topics_follow_axis_quota(env):
-    week = topics_mod.from_seed("2026-W40", 6)
+    week = topics_mod.from_seed("2026-W40", 8)
     axes = Counter(t["axis"] for t in week["topics"])
-    assert len(week["topics"]) == 6 and axes["procedure_travel"] == 2 and axes["skincare"] == 2  # 2026-11-10: 유형마다 2개 후보
+    assert len(week["topics"]) == 8 and axes["procedure_travel"] == 2 and axes["skincare"] == 2  # 2026-11-10: 유형마다 2개 후보
+    assert axes["how_to"] == 2                                                   # 2026-11-26: 화요일 "Before you book" 칸
+    assert topics_mod.schedule_hint().startswith("📅 다음 주 블로그 월·화·수·금 4편 — 유형마다 1개씩 4개")
     scores = [t["demand"]["score"] for t in week["topics"]]
     assert scores == sorted(scores, reverse=True)  # 메시지는 수요 점수 순
 
@@ -1699,8 +1744,63 @@ def test_quota_fills_from_other_groups_when_short():
               for i in range(6)] + [{"axis": "procedure_travel", "title": "t", "demand": {"score": 0.1, "focus": "x:t"}}]
     picked = topics_mod.pick(topics, 6)
     assert [t["title"] for t in picked] == ["p0", "p1", "p2", "p3", "p4", "t"]  # 여행 1개뿐 → 시술로 채움
-    assert topics_mod.quota(12) == [("info", topics_mod.quota(6)[0][1], 4), ("procedure_travel", ["procedure_travel"], 4), ("skincare", ["skincare"], 4)]
+    info = topics_mod.quota(8)[0][1]
+    assert topics_mod.quota(12) == [("info", info, 3), ("before_you_book", ["how_to"], 3), ("procedure_travel", ["procedure_travel"], 3),
+                                    ("skincare", ["skincare"], 3)]
+    assert [k for *_, k in topics_mod.quota(3)] == [1, 1, 1, 0]                   # 모자라면 앞 그룹부터 — 시술 정보가 0이 되지 않게
+    assert [k for *_, k in topics_mod.quota(6)] == [2, 2, 1, 1]
 
+
+
+def test_topic_bank_refills_short_groups_only(env):
+    have = topics_mod.unused_by_group()
+    target = have["procedure_travel"] + 2                                    # 여행 2칸만 비게 (실제 seed 수와 무관하게)
+    short = {name for name, _, _ in topics_mod.quota(8) if have[name] < target}
+    assert have["skincare"] < target
+    env.responses["topics"] = {"topics": [
+        {"title": "Packing sunscreen for a Busan beach trip after laser", "axis": "procedure_travel", "angle": "a", "why_now": "w"},
+        {"title": "Mild cleansers at Olive Young after a peel", "axis": "skincare", "angle": "a", "why_now": "w"},
+        {"title": "Mild cleansers at Olive Young after a peel", "axis": "skincare", "angle": "dup", "why_now": "w"},  # 같은 제목은 한 번만
+        {"title": "Seoul palace walking guide", "axis": "travel_guide", "angle": "a", "why_now": "w"},              # 다루지 않는 축
+    ]}
+    env.responses["topics"]["topics"] += [
+        {"title": "Lip filler swelling and hot broth", "axis": "procedure_travel", "angle": "hot broth causes swelling", "why_now": "w"},
+        {"title": "Christmas market walk after fillers", "axis": "procedure_travel", "angle": "a", "why_now": "w"}]
+    # 교차 검증(Claude): 그대로·고침·행사 기간·제외 (2026-11-28)
+    env.responses["topic_check"] = {"topics": [
+        {"id": "bank-packing-sunscreen-for-a-busan-beach-trip-after-las", "verdict": "keep", "reason": "ok"},
+        {"id": "bank-mild-cleansers-at-olive-young-after-a-peel", "verdict": "fix", "reason": "숫자 뺌", "angle": "fixed angle"},
+        {"id": "bank-christmas-market-walk-after-fillers", "verdict": "keep", "reason": "기간 확인",
+         "event": {"name": "Xmas market", "start": "2026-12-01", "end": "2026-12-23", "source": "https://visitseoul.net/x"}},
+        {"id": "bank-lip-filler-swelling-and-hot-broth", "verdict": "drop", "reason": "근거 없음"}]}
+    ids = topics_mod.refill(target)
+    bank = {t["id"]: t for t in common.load_json(topics_mod.bank_path())["topics"]}
+    assert len(ids) == 4 and all(i.startswith("bank-") and bank[i]["wave"] == 2 for i in ids)
+    assert bank["bank-mild-cleansers-at-olive-young-after-a-peel"]["angle"] == "fixed angle"
+    assert bank["bank-lip-filler-swelling-and-hot-broth"]["checked"] == "drop"
+    assert [s for s, *_ in env.calls].count("topic_check") == 2                  # 1차: 여행 2칸 중 1개 제외 → 2차 조사로 한 칸 더 → 다시 검증
+    msg = topics_mod.bank_message(ids)
+    assert "교차 검증 통과 3 · 제외 1" in msg and "❌ Lip filler swelling and hot broth — 근거 없음" in msg and "12/01~12/23" in msg
+    assert short
+    titles = lambda week: {t["title"] for t in topics_mod.from_seed(week, 200)["topics"]}
+    assert "Packing sunscreen for a Busan beach trip after laser" in titles("2026-W40")   # 은행 주제도 주간 후보로
+    assert "Lip filler swelling and hot broth" not in titles("2026-W50")                  # 제외된 주제는 안 나옴
+    assert "Christmas market walk after fillers" not in titles("2026-W40")                # 행사 기간 밖 (9월)
+    week50 = topics_mod.from_seed("2026-W50", 200)["topics"]
+    xmas = next(t for t in week50 if t["title"] == "Christmas market walk after fillers")
+    assert "기간 한정" in xmas["demand"]["reason"] and "🗓 Xmas market 12/01~12/23" in topics_mod.telegram_message("2026-W50", [xmas])
+    assert "Christmas market walk after fillers" not in titles("2026-W52")                # 끝나기 3일 안쪽 주는 빠짐
+    assert not any("checked" in t or "added" in t for t in week50)
+    assert not list((topics_mod.content_dir("topics")).glob("*.json"))          # 주차 파일 목록에 안 섞임
+    env.responses["topics"] = {"topics": []}
+    assert topics_mod.refill(0) == []                                            # 다 차 있고 검증할 것도 없으면 조사하지 않음
+    # 검증 전 주제는 후보에 안 나오고, 한도로 검증이 멈추면 다음 실행 때
+    bank_data = common.load_json(topics_mod.bank_path())
+    bank_data["topics"].append({"id": "bank-new", "axis": "skincare", "title": "Unchecked sunscreen", "angle": "a", "why_now": "w"})
+    common.save_json(topics_mod.bank_path(), bank_data)
+    assert "Unchecked sunscreen" not in titles("2026-W50")
+    env.responses["topic_check"] = {"topics": []}
+    assert topics_mod.check_bank() == [] and "checked" not in common.load_json(topics_mod.bank_path())["topics"][-1]
 
 # ---- 관광지 트렌드 ----
 
@@ -1730,6 +1830,21 @@ def test_trend_scan_keeps_only_sourced_current_items(env):
     assert env.calls[0][0] == "trends" and "Known places" in env.calls[0][1] and "- ddp:" in env.calls[0][1]
     assert trends_mod.latest()["week"] == "2026-W40"
     assert trends_mod.ensure_fresh()["week"] == "2026-W40" and len(env.calls) == 1   # 최근 스캔 있으면 다시 안 함
+
+
+def test_korean_search_interest_raises_procedure_scores(env):
+    # 네이버 검색 관심도 순위가 시술 주제 점수에 (2026-11-21) — 1위 = +0.4, 묵은 달은 무시
+    from pipeline import naver_trends as nt
+    today = date(2026, 11, 21)
+    before = demand_mod.scores(today, "procedures")
+    items = [{"key": "botox", "procedure": "botox", "index": 100, "rank": 1},
+             {"key": "filler", "procedure": "filler", "index": 73, "rank": 2}]
+    nt.store_dir().mkdir(parents=True, exist_ok=True)
+    (nt.store_dir() / "2026-10.json").write_text(json.dumps({"month": "2026-10", "items": items, "fetched_at": "2026-11-21"}), encoding="utf-8")
+    after = demand_mod.scores(today, "procedures")
+    assert round(after["filler"]["score"] - before["filler"]["score"], 3) == round(0.4 * 0.73, 3) and after["filler"]["search_rank"] == 2
+    assert "🔎 한국 검색 1위" in demand_mod.reason(after["botox"])
+    assert demand_mod.scores(date(2027, 3, 1), "procedures")["botox"]["trend"] == 0   # 묵은 달
 
 
 def test_trend_and_season_raise_attraction_scores(env):
@@ -1766,6 +1881,20 @@ def test_seed_wave_bonus_follows_the_topic_after_filtering(env):
         base = demand_mod.topic_score(t, tables)[0]
         expected = base + topics_mod.WAVE_BONUS.get(seeds[t["seed_id"]].get("wave", 9), 0)
         assert t["demand"]["score"] == round(expected, 3), t["seed_id"]
+
+
+def test_seed_pinned_week_goes_first(env):
+    # 운영자가 week 를 적은 seed 는 그 주에만 유형 쿼터 맨 앞 (2026-11-26: 보톡스 + 간판·전문의, 12-03: 리투오 → 2026-W50)
+    pinned = [s["id"] for s in common.load_yaml("seed_topics.yaml")["topics"] if s.get("week") == "2026-W50"]
+    assert set(pinned) == {"botox-in-korea", "checking-a-doctor", "re2o-explained"}
+    week = topics_mod.from_seed("2026-W50", 8)
+    ids = [t["seed_id"] for t in week["topics"]]
+    assert set(pinned) <= set(ids) and set(ids[:len(pinned)]) == set(pinned)
+    assert all("week" not in t and "📌 운영자 지정" in t["demand"]["reason"] for t in week["topics"] if t["seed_id"] in pinned)
+    first = week["topics"][0]["demand"]["score"] - topics_mod.PIN_BONUS
+    assert f"수요 {first:.2f}" in topics_mod.telegram_message("2026-W50", week["topics"])   # 지정 가산점은 표시에서 뺀다
+    other = topics_mod.from_seed("2026-W51", 8)["topics"]
+    assert not any("📌" in t["demand"]["reason"] for t in other)
 
 
 def test_old_trend_scan_is_ignored(env):
@@ -1937,6 +2066,127 @@ def test_no_clinic_list_in_sponsored_or_non_travel_posts(sponsored, tmp_path):
     neutral = {"draft": {**sp["draft"], "sponsor": None, "content_type": "procedure"}, "slug": "n", "date": "2026-10-01"}
     assert "near this route" not in site_mod.render_post(cfg, neutral)
     assert "Do not name or recommend any clinic" in attractions_mod.context({"title": "COEX", "axis": "travel_guide"})
+
+
+# ---- 등록 기관 공식 채널 (2026-11-30, pipeline/clinic_contacts.py — 표시 규칙은 tests/test_clinic_contacts.py) ----
+
+contacts_mod = importlib.import_module("pipeline.clinic_contacts")
+
+
+def _registered(name_ko="글로우피부과의원", addr="서울 강남구 B", name_en="Glow Skin Clinic", no="M-2024-01-08-0001",
+                region="Seoul", district="Gangnam-gu", channels=None):
+    cid = clinics_mod.clinic_id({"name": name_ko, "addr": addr})
+    return {"no": no, "name_en": name_en, "name_ko": name_ko, "type": "Clinic", "region": region, "district": district,
+            "address": "1, Teheran-ro, Gangnam-gu, Seoul", "addr_ko": addr, "basis": ["dermatology"], "hira_id": cid,
+            "website": "https://glow.example",
+            "channels": channels or [
+                {"type": "naver_booking", "url": "https://booking.naver.com/booking/13/bizes/1", "role": "booking"},
+                {"type": "kakao", "url": "https://pf.kakao.com/_glow", "role": "booking"},
+                {"type": "whatsapp", "url": "https://wa.me/8221234567", "role": "consult"}]}
+
+
+def _public(*entries):
+    return {"list": list(entries), "by_hira": {e["hira_id"]: e for e in entries}, "as_of": "10. 2026"}
+
+
+def test_route_list_registry_channels_only_when_switched_on(env, tmp_path, monkeypatch):
+    _clinic_cache(tmp_path, [
+        {"name": "가까운피부과의원", "type": "의원", "addr": "서울 강남구 A", "district": "강남구 삼성동", "url": "",
+         "lat": 0, "lng": 0, "distance_m": 80},
+        {"name": "글로우피부과의원", "type": "의원", "addr": "서울 강남구 B", "district": "강남구 삼성동", "url": "",
+         "lat": 0, "lng": 0, "distance_m": 150}])
+    post = _travel_post(env)
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public(_registered()))
+    cfg = {**common.load_yaml("site.yaml"), "domain": ""}
+    off = site_mod.render_post(cfg, post)                                  # 기본(꺼짐): 지금 화면 그대로
+    assert "Listed in the official registry" not in off and "Naver Map" not in off and "data-geo-ad" not in off
+    assert "/cdn-cgi/trace" not in off and ">map</a>" in off
+    on = site_mod.render_post({**cfg, "clinic_contacts": True}, post,
+                              contact_urls={"M-2024-01-08-0001:kakao": "https://go.example/k1?s=blog"})
+    start = on.index("<li>글로우피부과의원")
+    row = on[start:on.index("</li>", start)]
+    assert '(Glow Skin Clinic) <span class="reg">Listed in the official registry</span>' in row
+    assert '<p class="contacts" data-geo-ad hidden>Glow Skin Clinic: ' in row               # 한국 방문자에게는 숨김
+    assert row.index("Naver booking") < row.index("KakaoTalk") < row.index("WhatsApp")      # 예약 → 상담
+    assert "(booking)" in row and "(consultation)" in row and 'aria-label="Glow Skin Clinic: KakaoTalk"' in row
+    assert 'data-i="K" aria-label="Glow Skin Clinic: KakaoTalk">KakaoTalk</a>' in row        # 종류 표시 (글자 이름은 그대로)
+    assert '.contacts a[data-i="K"]::before{background:#fee500' in on
+    assert 'href="https://go.example/k1?s=blog"' in row and 'href="https://wa.me/8221234567"' in row
+    near = on[on.index("<li>가까운피부과의원"):start]
+    assert "contacts" not in near and "Listed in" not in near                               # 등록 기관만
+    assert on.index("<li>가까운피부과의원") < start                                          # 순서(거리순) 그대로
+    assert on.count(">Naver Map</a>") == 2 and on.count(">Google Maps</a>") == 2              # 지도는 모든 병원에
+    assert "We do not book, arrange or receive any information" in on and 'href="/clinics/"' in on
+    assert "/cdn-cgi/trace" in on and '["KR"]' in on
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public())                       # 켰지만 검증 통과 기관이 없으면
+    empty = site_mod.render_post({**cfg, "clinic_contacts": True}, post)
+    assert 'href="/clinics/"' not in empty and "data-geo-ad" not in empty and "Listed in the official registry</span>" not in empty
+
+
+def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
+    beta = _registered(name_ko="", name_en="Beta Clinic", no="M-2", channels=[
+        {"type": "tel", "url": "tel:+8221112222", "label": "+82 2-111-2222", "role": "phone"},
+        {"type": "email", "url": "mailto:intl@beta.example", "label": "email", "role": "phone"}])
+    alpha = _registered(name_ko="알파피부과의원", addr="부산 해운대구 C", name_en="Alpha Derm", no="M-1", region="Busan",
+                        district="Haeundae-gu")
+    data = _public(alpha, beta)
+    monkeypatch.setattr(contacts_mod, "public", lambda: data)
+    cfg = {**common.load_yaml("site.yaml"), "domain": "example.com", "clinic_contacts": True}
+    out = site_mod.render_clinics_page(cfg, data)
+    assert out.index("<strong>Alpha Derm") < out.index("<strong>Beta Clinic")              # 영문 A–Z 그대로
+    assert '<form class="cfilter" id="cf" hidden>' in out and '<option value="busan">Busan</option>' in out
+    assert 'data-r="busan" data-d="haeundaegu"' in out and '<span lang="ko">알파피부과의원</span>' in out
+    assert 'data-l="A"' in out and '<button type="button" data-l="B" aria-pressed="false">B</button>' in out  # 첫 글자로 거르기
+    assert site_mod.naver_map_url("알파피부과의원", "부산 해운대구 C") in out
+    assert site_mod.naver_map_url("가나의원", "경기도 성남시 분당구 판교역로 1, 3층 (백현동)").endswith(
+        urllib.parse.quote("가나의원 성남시 분당구"))                                       # 층·건물명 없이 상호 + 시·군·구
+    assert 'href="tel:+8221112222" rel="nofollow noopener" data-i="☎" aria-label' in out   # 전화는 추적기·새 창 없이
+    assert "(international desk)" in out and "Contact links are not shown to visitors in Korea" in out
+    assert "ItemList" in out and "aggregateRating" not in out and '"Review"' not in out
+    assert site_mod.registry_month("10. 2026") == "October 2026" and site_mod.registry_month("") == "-"
+    assert "<p>Every clinic in" in out and "so far" not in out
+    part = site_mod.render_clinics_page(cfg, {**data, "eligible": 5})                      # 검증 통과 층만 나오는 동안
+    assert "<p>Every clinic" not in part and "2 of 5 so far" in part
+    assert "/cdn-cgi/trace" in out and "We do not book, arrange or receive any information" in out
+    assert f"{site_mod.CLINICS_PATH}" in site_mod.render_sitemap(cfg, [])
+    assert "/clinics/" not in site_mod.render_sitemap({**cfg, "clinic_contacts": False}, [])
+    assert "## Clinic registry" in site_mod.render_llms_txt(cfg, [])
+    assert "## Clinic registry" not in site_mod.render_llms_txt({**cfg, "clinic_contacts": False}, [])
+
+
+def test_contact_links_tracked_by_channel_type_only(env, monkeypatch):
+    entry = _registered(channels=[{"type": "kakao", "url": "https://pf.kakao.com/_glow", "role": "booking"},
+                                  {"type": "tel", "url": "tel:+8221112222", "label": "+82 2-111-2222", "role": "phone"},
+                                  {"type": "email", "url": "mailto:intl@glow.example", "label": "email", "role": "phone"}])
+    monkeypatch.setattr(contacts_mod, "public", lambda: _public(entry))
+    monkeypatch.setenv("TRACKER_URL", "https://go.example")
+    monkeypatch.setenv("TRACKER_TOKEN", "x")
+    made = []
+
+    def fake_request(method, path, body=None, query=None):
+        made.append(body)
+        return {"code": f"c{len(made)}", "url": f"https://go.example/c{len(made)}"}
+
+    monkeypatch.setattr(tracker_mod, "_request", fake_request)
+    assert not any(k.startswith("_contact:") for k in site_mod.tracked_links([], {"clinic_contacts": False}))
+    links = site_mod.tracked_links([], {"clinic_contacts": True})
+    contact = {k: v for k, v in links.items() if k.startswith("_contact:")}
+    assert list(contact) == ["_contact:M-2024-01-08-0001:kakao"]                           # tel·mailto 는 바로 연결
+    assert contact["_contact:M-2024-01-08-0001:kakao"]["kind"] == "clinic_contact"
+    assert "Glow" not in json.dumps(contact) and all("Glow" not in b["label"] for b in made)   # 병원 이름 없음
+    site_mod.tracked_links([], {"clinic_contacts": True})
+    assert len(made) == 1                                                                   # 같은 주소면 다시 안 만든다
+    entry["channels"][0]["url"] = "https://pf.kakao.com/_glow2"
+    site_mod.tracked_links([], {"clinic_contacts": True})
+    assert len(made) == 2 and made[-1]["target_url"] == "https://pf.kakao.com/_glow2"       # 채널이 바뀌면 새 링크
+    links = site_mod.load_tracked_links()
+    raw = [{"day": "2026-12-05", "code": "c2", "source": "blog", "country": "US", "is_bot": 0, "clicks": 3, "unique_visitors": 2}]
+    rows = analytics_mod.enrich(raw, links, analytics_mod.load_catalog("procedures"))
+    assert rows[0]["kind"] == "clinic_contact" and rows[0]["channel"] == "kakao"
+    result = analytics_mod.analyze(rows, links, analytics_mod.load_catalog("procedures"), date(2026, 12, 31))
+    assert result["by_channel"] == [("kakao", 3)]
+    assert "연락 채널 종류별" in analytics_mod.render(result, date(2026, 12, 1), date(2026, 12, 31))
+    assert analytics_mod.clinic_clicks(raw, links) == []                                    # 병원별 영업 자료에 안 들어간다
 
 
 def test_clinic_refresh_needs_key_and_skips_fresh_cache(env, monkeypatch, tmp_path):
@@ -2414,6 +2664,7 @@ def test_weekly_summary_shows_change_from_the_week_before(env, monkeypatch):
     later = date(2026, 11, 22)
     assert report_mod.change(report_mod.with_history(report_mod.headline(data, links, later), later)["threads_views"]) == "310 → 250 (−60)"
     assert report_mod.change((0, 1), plus=True) == "+0 → +1"
+    assert "threads_views" not in report_mod.headline(data, links, date(2026, 12, 6))  # text_social.until 뒤엔 Threads 줄 없음
 
     bots = {**data, "rows": [row(x, "2026-10-01", 30, 5) for x in "abcdef"]}      # 글이 전부 같이 움직인 주
     assert "절반 이하" in trend.bot_suspect(bots)
@@ -2865,12 +3116,15 @@ def test_review_message_in_korean_with_stable_post_number(env):
     msg = human_mod.draft_message(path, 1, 1)
     assert msg.startswith("[초안 1/1 · 글번호 W40-01]") and "🇰🇷 검수용 한국어 번역" in msg and "대본 0" in msg
     doc = human_mod.review_doc(path).read_text(encoding="utf-8")
-    assert "## 블로그 (한국어 번역)" in doc and "한국어 본문 [F1]" in doc and "## 원문(영어) — 블로그" in doc
+    assert "## 블로그 (한국어 번역)" in doc and "한국어 본문" in doc and "본문 [F1]" not in doc and "## 원문(영어) — 블로그" in doc
     draft = common.load_json(path / "draft.json")
     draft["blog"]["markdown"] += "\nNew sentence."                                       # 내용이 바뀌면 다시 번역
     common.save_json(path / "draft.json", draft)
     assert translate.cached(path) is None
     assert "승인 → approved" in human_mod.apply("w40 01 승인", confirm=True)[0]             # 글번호로 답해도 된다 (띄어 써도)
+    human_mod.build_batch("drafts")                                                      # 새 번호표엔 없는 글번호 (자동 승인된 글)
+    with pytest.raises(human_mod.ReplyError, match=r"W40-01 은 .*지금: approved.*되돌리기"):  # 이미 승인된 글번호 = 어디 있는지 알림
+        human_mod.apply("W40-01 승인", confirm=True)
 
 
 def test_shortform_off_hides_script_everywhere(env, monkeypatch):
@@ -3980,6 +4234,7 @@ def test_aftercare_product_link_matches_needs_not_forced(monkeypatch):
 
 def test_citation_check_counts_our_domain(env, monkeypatch, tmp_path):
     cc = importlib.import_module("pipeline.citation_check")
+    monkeypatch.setattr(cc, "ENGINES", cc.ENGINES[:1])                  # 기준 엔진(Gemini)만 — 세 엔진은 아래 테스트
     monkeypatch.setattr(cc, "questions", lambda: ["q1", "q2"])
     monkeypatch.setattr(cc, "domain", lambda: "skinboundkorea.com")
     answers = {"q1": llm.LLMResult(text="...", model="m", stage="citation_check", grounding_urls=[
@@ -3995,9 +4250,20 @@ def test_citation_check_counts_our_domain(env, monkeypatch, tmp_path):
         calls[q] += 1
         return answers[q]
     monkeypatch.setattr(cc.llm, "generate", generate)
-    res = cc.check()
+    web.set_resolver(lambda url: "https://skinboundkorea.com/rejuran-guide/")   # 검색 연동 리디렉션 → 실제 주소
+    try:
+        res = cc.check()
+    finally:
+        web.set_resolver()
     assert (res["cited"], res["measured"], res["total"]) == (1, 2, 3) and res["results"][1]["sources"] == ["aad.org"]
+    assert res["results"][0]["urls"] == ["https://skinboundkorea.com/rejuran-guide/"]   # 인용된 페이지 주소도 남긴다
+    assert res["results"][1]["urls"] == ["https://www.aad.org/x"] and res["results"][2]["urls"] == []
     assert calls == {"q1": 1, "q2": 1, "q3": 2}                     # 출처 없을 때만 한 번 더
+    web.set_resolver(lambda url: None)                                                    # 못 풀면 주소는 빼고 도메인만
+    try:
+        assert cc.check()["results"][0]["urls"] == []
+    finally:
+        web.set_resolver()
     line = cc.report_lines(res)[0]
     assert "우리 사이트 인용 1/2" in line and "측정 실패 1" in line
     # 이름·우리만 답할 질문은 따로 센다 — 맨 위 숫자(추이 비교)는 일반 질문만 (2026-11-20)
@@ -4012,6 +4278,29 @@ def test_citation_check_counts_our_domain(env, monkeypatch, tmp_path):
     cfg = common.load_yaml("citation_prompts.yaml")                        # 실제 설정에 세 묶음이 다 있다
     assert len(cfg["questions"]) == 20 and cfg["brand"] and cfg["original"]
 
+
+
+def test_citation_check_compares_engines_and_skips_broken_one(env, monkeypatch):
+    cc = importlib.import_module("pipeline.citation_check")
+    monkeypatch.setattr(cc, "domain", lambda: "skinboundkorea.com")
+    monkeypatch.setattr(cc, "questions", lambda: [("general", "q1"), ("general", "q2"), ("brand", "b")])
+    text = "Answer.\nhttps://www.skinboundkorea.com/rejuran/ and https://aad.org/x."
+
+    def generate(stage, prompt):
+        if stage == "citation_check_claude":
+            raise llm.LLMError("claude 로그인 만료")
+        if stage == "citation_check_chatgpt":
+            assert "list every source URL" in prompt                       # CLI 엔진은 본문에 주소를 적게
+            return llm.LLMResult(text=text, model="codex", stage=stage, grounding_urls=llm.text_urls(text))
+        return llm.LLMResult(text="...", model="m", stage=stage, grounding_urls=[{"url": "https://aad.org/y", "title": ""}])
+    monkeypatch.setattr(cc.llm, "generate", generate)
+    res = cc.check()
+    assert (res["cited"], res["measured"], res["total"]) == (0, 2, 2)      # 맨 위 숫자는 Gemini 그대로
+    assert res["engines"]["ChatGPT"]["cited"] == 2 and res["engines"]["ChatGPT"]["groups"]["brand"]["cited"] == 1
+    assert "Claude" in res["skipped"] and not [r for r in res["results"] if r["engine"] == "Claude"]
+    out = "\n".join(cc.report_lines(res))
+    assert "ChatGPT 검색: 인용 2/2 · 이름 질문 1/1" in out and "Claude: 측정 못함" in out
+    assert [u["url"] for u in llm.text_urls(text)] == ["https://www.skinboundkorea.com/rejuran/", "https://aad.org/x"]
 
 def test_experiment_flow_prompts_then_clips_then_score(env, monkeypatch, tmp_path):
     exp = importlib.import_module("pipeline.experiment")
@@ -4484,6 +4773,7 @@ def test_faq_schema_reads_bold_questions_and_table_refs_stay_in_cells():
     md2, _ = site_mod._numbered_sources("| Option | Downtime |\n|---|---|\n| Toning | 1 day [F1] |\n", facts)
     out = site_mod.render_markdown(md2)
     assert out.count("<td>") == 2 and "A &#124; B study" in out
+    assert '<div class="tscroll"><table>' in out and "</table></div>" in out  # 휴대폰: 넓은 표는 상자 안에서 가로 스크롤
 
 
 def test_waitlist_form_on_neutral_posts_only_with_privacy_note(site_env, sponsored, tmp_path, monkeypatch):
@@ -4690,20 +4980,24 @@ def test_affiliate_rules_and_first_posts_go_to_a_person(env, monkeypatch):
 
 
 def test_publish_slots_fix_one_type_per_weekday(env, monkeypatch):
-    assert common.load_yaml("site.yaml")["publish_schedule"]["slots"] == {"mon": "info", "wed": "procedure_travel", "fri": "skincare"}
-    monkeypatch.setattr(site_mod, "publish_schedule", lambda: {"days": [0, 2, 4], "hour": 7,
-                                                              "slots": {0: "info", 2: "procedure_travel", 4: "skincare"}})
+    assert common.load_yaml("site.yaml")["publish_schedule"]["slots"] == {"mon": "info", "tue": "before_you_book",
+                                                                          "wed": "procedure_travel", "fri": "skincare"}
+    monkeypatch.setattr(site_mod, "publish_schedule", lambda: {"days": [0, 1, 2, 4], "hour": 7,
+                                                              "slots": {0: "info", 1: "before_you_book", 2: "procedure_travel", 4: "skincare"}})
     monkeypatch.setattr(site_mod, "now_kst", lambda: datetime(2026, 11, 14, 11, 0, tzinfo=site_mod.KST))   # 토요일
     _skincare("2026-W47-03-sk", created="2026-11-13T00:00:00+00:00")
     _published("2026-W47-01-proc", live=False)
     path, draft = _skincare("2026-W47-02-trip", created="2026-11-13T01:00:00+00:00")
     common.save_json(path / "draft.json", {**draft, "content_type": "procedure_travel"})
     _skincare("2026-W47-04-sk2", created="2026-11-13T02:00:00+00:00")
+    path, draft = _skincare("2026-W47-05-byb", created="2026-11-13T03:00:00+00:00")
+    common.save_json(path / "draft.json", {**draft, "content_type": "how_to"})
     site_mod.collect_posts()
     sched = common.load_json(site_mod.schedule_file())
     assert {k: v["date"] for k, v in sched.items()} == {
         "2026-W47-01-proc": "2026-11-16", "2026-W47-02-trip": "2026-11-18",
-        "2026-W47-03-sk": "2026-11-20", "2026-W47-04-sk2": "2026-11-27"}                   # 화장품 둘째 편은 다음 주 금요일
+        "2026-W47-03-sk": "2026-11-20", "2026-W47-04-sk2": "2026-11-27",                   # 화장품 둘째 편은 다음 주 금요일
+        "2026-W47-05-byb": "2026-11-17"}                                                    # 이용 가이드는 화요일 (2026-11-26)
     assert site_mod.slot_group({"content_type": "sponsored", "sponsor": {"id": "g"}}) is None
 
 
@@ -4886,3 +5180,144 @@ def test_urls_in_a_revision_note_are_always_source_candidates(env, monkeypatch):
     assert [c["url"] for c in seen][:2] == ["https://global.oliveyoung.com/product/detail?prdtNo=GA240121573",
                                             "https://global.oliveyoung.com/product/detail?prdtNo=GA210610734"]
     assert seen[-1]["url"] == "https://www.fda.gov/x"                                          # 검색 결과는 그 뒤에
+
+
+# ---- 개편 2026-11-26: 법령 원문 출처 · seed 출처 · SNS 중단 날짜 ----
+
+def test_law_article_urls_read_through_the_law_api(monkeypatch):
+    law_api = importlib.import_module("pipeline.law_api")
+    calls = []
+
+    class FakeClient:
+        def search(self, name):
+            calls.append(("search", name))
+            return [law_api.LawSummary("의료법", "1", "M0", "20261112", "20261112"),
+                    law_api.LawSummary("의료법 시행규칙", "2", "M1", "20260612", "20260612")]
+
+        def document(self, mst, article):
+            calls.append(("document", mst, article))
+            return law_api.LawDocument("의료법 시행규칙", "2", "20260612", "20260612",
+                                       [law_api.Article(article, "의료기관의 명칭 표시", "제40조(의료기관의 명칭 표시) 4. 개설자가 전문의인 경우")])
+
+    monkeypatch.setattr(law_api, "LawApiClient", FakeClient)
+    url = "https://www.law.go.kr/%EB%B2%95%EB%A0%B9/%EC%9D%98%EB%A3%8C%EB%B2%95%EC%8B%9C%ED%96%89%EA%B7%9C%EC%B9%99/%EC%A0%9C40%EC%A1%B0"
+    assert web.law_article(url) == ("의료법시행규칙", "40")                        # 퍼센트 인코딩된 한글 주소도
+    assert web.law_article("https://www.law.go.kr/법령/의료법/제24조의2") == ("의료법", "24의2")
+    assert web.law_article("https://www.law.go.kr/LSW/main.html") is None
+    status, text = web.fetch_page(url)
+    assert status == 200 and text.startswith("의료법 시행규칙 (시행 20260612)\n제40조(")  # 띄어쓰기 빼고 법령명 맞춤
+    assert ("document", "M1", "40") in calls
+
+    class DownClient:
+        def __init__(self):
+            raise law_api.LawApiError("LAW_API_OC 없음")
+
+    monkeypatch.setattr(law_api, "LawApiClient", DownClient)
+    assert web.fetch_page(url) == (0, "")                                          # 조회 실패 → 출처에서 빠진다
+
+
+def test_seed_sources_go_first_and_short_law_pages_count(env):
+    law = "https://www.law.go.kr/법령/의료해외진출및외국인환자유치지원에관한법률/제8조"
+    seed = {"seed_id": "reading-a-quote", "sources": [{"url": law, "title": "Act Article 8"}, {"url": "not-a-url", "title": ""}]}
+    assert draft_mod.seed_sources(seed) == [{"url": law, "title": "Act Article 8"}]
+    assert draft_mod.seed_sources({"sources": [{"url": "https://news.example/a", "title": ""}]}) == []  # Gemini 주제의 근거 주소는 아님
+    pages = {law: (200, "의료 해외진출 및 외국인환자 유치 지원에 관한 법률 (시행 20260512)\n제8조(외국인환자의 권익 보호) " + "가" * 300),
+             "https://short.example/page": (200, "x" * 300)}
+    web.set_fetcher(lambda u: pages.get(u, (404, "")))
+    try:
+        got = draft_mod.fetch_sources([{"url": law, "title": "Act Article 8"}, {"url": "https://short.example/page", "title": ""}])
+    finally:
+        web.set_fetcher()
+    assert [s["url"] for s in got] == [law]                                        # 법령 조문은 500자 미만이어도, 웹 페이지는 아님
+
+
+def test_social_stops_after_until_date(env, monkeypatch):
+    monkeypatch.setattr(social_mod, "settings", lambda: {"until": "2026-11-30"})
+    assert social_mod.active(date(2026, 11, 30)) and not social_mod.active(date(2026, 12, 1))
+    monkeypatch.setattr(social_mod, "settings", lambda: {"until": ""})
+    assert social_mod.active(date(2027, 1, 1))
+    assert str(common.load_yaml("channels.yaml")["text_social"]["until"]) == "2026-11-30"   # 2026-11-26 운영자 결정
+
+
+def test_new_weekday_slot_starts_on_its_date(env, monkeypatch):
+    # 2026-11-26 화요일 칸 추가 — 시작일(12/8) 전 화요일은 게시일이 아니다: 빈 날 알림도, 배정도 없다
+    rule = {"days": [0, 1, 2, 4], "hour": 7, "slots": {1: "before_you_book"}, "starts": {1: "2026-12-08"}}
+    monkeypatch.setattr(site_mod, "publish_schedule", lambda: rule)
+    assert str(common.load_yaml("site.yaml")["publish_schedule"]["starts"]["tue"]) == "2026-12-08"
+    assert not site_mod.is_publish_day(rule, date(2026, 12, 1)) and site_mod.is_publish_day(rule, date(2026, 12, 8))
+    assert site_mod.is_publish_day(rule, date(2026, 11, 30))
+    monkeypatch.setattr(site_mod, "now_kst", lambda: datetime(2026, 11, 30, 18, 30, tzinfo=site_mod.KST))
+    assert "12/01" not in site_mod.publish_reminder(datetime(2026, 11, 30, 18, 30, tzinfo=site_mod.KST))
+    path, draft = _skincare("2026-W49-07-byb", created="2026-11-27T00:00:00+00:00")
+    common.save_json(path / "draft.json", {**draft, "content_type": "how_to"})
+    site_mod.collect_posts()
+    assert common.load_json(site_mod.schedule_file())["2026-W49-07-byb"]["date"] == "2026-12-08"   # 12/1 이 아니라 첫 화요일 칸
+    saturday = datetime(2026, 11, 28, 10, 30, tzinfo=site_mod.KST)
+    assert "화 ❌" not in site_mod.weekend_check(saturday, rule, {}, [])
+
+
+def test_topic_message_groups_candidates_by_weekday(env):
+    # 2026-11-26: 요일마다 후보 2개 중 하나 — 번호 = 저장 순서
+    topics = topics_mod.by_day(topics_mod.from_seed("2026-W50", 8)["topics"])
+    groups = [topics_mod.group_of(t) for t in topics]
+    assert groups == sorted(groups, key=["info", "before_you_book", "procedure_travel", "skincare"].index)
+    msg = topics_mod.telegram_message("2026-W50", topics)
+    assert "📅 월요일 · 시술 정보 — 1 / 2 중 하나" in msg and "📅 화요일 · 병원 이용법 — 3 / 4 중 하나" in msg
+    assert msg.index("화요일") < msg.index("수요일") < msg.index("금요일")
+    assert msg.split("📅 화요일")[1].split("\n")[1].startswith("3. ")
+    assert "(예: 1,3,5,7)" in msg
+    one = topics_mod.telegram_message("2026-W50", [t for t in topics if topics_mod.group_of(t) != "skincare"] + topics[-1:])
+    assert "7번 (후보 1개)" in one
+    # 2026-12-03: 앞 주 글이 밀려 와 이미 찬 요일은 그 글을 보여 주고 예시 번호에서 뺀다
+    common.save_json(site_mod.schedule_file(), {"2026-W49-02-x": {"date": "2026-12-07", "at": "2026-12-07T07:00:00+09:00"},
+                                                "2026-W49-03-y": {"date": "2026-12-01", "at": "2026-12-01T07:00:00+09:00"}})
+    msg = topics_mod.telegram_message("2026-W50", topics)
+    assert "✅ 12/7 이미 배정: 2026-W49-02-x — 이 요일은 고르지 않아도 됩니다" in msg and "(예: 3,5,7)" in msg
+    assert msg.count("이미 배정") == 1                                              # 다른 주 글은 안 나온다
+
+
+
+def test_weekly_topics_held_on_refill_failure_then_retried(env, monkeypatch):
+    from datetime import datetime
+    calls = []
+    def broken(_):
+        calls.append(1)
+        raise llm.ClaudeAuthExpired("not logged in")
+    monkeypatch.setattr(topics_mod, "refill", broken)
+    monkeypatch.setattr(topics_mod.trends, "ensure_fresh", lambda: None)
+    week_file = topics_mod.content_dir("topics") / "2026-W50.json"
+    msg = topics_mod.weekly("2026-W50", 6, 6)
+    assert "아직 보내지 않았습니다" in msg and "claude setup-token" in msg and not week_file.exists()  # 보류 + 할 일 알림
+    thu = datetime(2026, 12, 3, 12, 0)
+    assert topics_mod.retry_message() == "" and len(calls) == 1                  # 다음 시도 시각(30분 뒤) 전
+    assert topics_mod.retry_message(force=True, now=thu) == "" and len(calls) == 2  # 같은 원인 → 다시 알리지 않음
+    monkeypatch.setattr(topics_mod, "refill", lambda _: (_ for _ in ()).throw(KeyError("topics")))
+    assert "코드 오류" in topics_mod.retry_message(force=True, now=thu)          # 원인이 바뀌면 다시 알림
+    monkeypatch.setattr(topics_mod, "refill", lambda _: [])                      # 원인 해결
+    assert "주제 후보" in topics_mod.retry_message(force=True, now=thu) and week_file.exists()
+    assert not topics_mod.pending_path().exists() and topics_mod.retry_message(force=True) == ""
+    # 마감(금 09시)까지 못 고치면 있는 후보로 + 원인
+    week_file.unlink()
+    monkeypatch.setattr(topics_mod, "refill", broken)
+    topics_mod.weekly("2026-W50", 6, 6)
+    late = topics_mod.retry_message(force=True, now=datetime(2026, 12, 4, 9, 0))
+    assert week_file.exists() and "끝내 실패" in late and not topics_mod.pending_path().exists()
+    assert "끝내 실패" not in topics_mod.weekly("2026-W51", 6, None)             # 은행을 안 쓰는 실행은 보충 없음
+
+
+def test_claude_token_expiry_notice_once_per_step(env, monkeypatch):
+    from datetime import date
+    w = importlib.import_module("pipeline.worker")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2027-11-26")
+    assert w.token_expiry_notice(date(2027, 10, 31)) == ""                       # 한 달 전은 알리지 않음 (7·1일 전만)
+    assert "5일 남았습니다" in w.token_expiry_notice(date(2027, 11, 21))
+    assert w.token_expiry_notice(date(2027, 11, 22)) == ""                       # 같은 단계는 한 번만
+    assert "1일" in w.token_expiry_notice(date(2027, 11, 25))
+    assert w.token_expiry_notice(date(2027, 11, 27)) == ""                       # 하루 전에 알렸으면 지난 뒤엔 조용 (실패 시 로그인 만료 알림이 따로)
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2027-11-20")                     # 알림 없이 지나간 날짜 → 한 번은 알림
+    assert "이미 지났" in w.token_expiry_notice(date(2027, 11, 27))
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "2028-11-26")                     # 새 토큰 → 처음부터
+    assert w.token_expiry_notice(date(2027, 11, 28)) == ""
+    monkeypatch.setenv("CLAUDE_TOKEN_EXPIRES", "26/11/2027")
+    assert w.token_expiry_notice(date(2027, 11, 25)) == ""                       # 형식 오류는 로그만

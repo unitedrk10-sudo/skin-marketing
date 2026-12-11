@@ -47,6 +47,7 @@ from pipeline.common import (
     save_json,
     script_text,
     shortform_on,
+    STATES,
 )
 
 log = get_logger("03_review")
@@ -139,7 +140,7 @@ def _issues(review: dict | None) -> list[dict]:
 
 
 def review_doc(path: Path) -> Path:
-    """휴대폰에서 읽는 검수용 파일 (텔레그램 첨부): 걸린 항목 → 대본 → 블로그 → 사실별 원문 인용·출처."""
+    """휴대폰에서 읽는 검수용 파일 (텔레그램 첨부): 걸린 항목 → 블로그 (한국어 → 영어 원문, [F#] 표시 없이)."""
     draft, review = load_draft(path), load_review(path)
     ko = _korean(path)
     out = [f"# [{code(draft['id'])}] {draft['id']}", "",
@@ -153,18 +154,24 @@ def review_doc(path: Path) -> Path:
         out += [f"- {ISSUE_ICON[f['severity']]} {m}" + (f"\n  > {f['quote']}" if f["quote"] else "") for f, m in zip(issues, msgs)]
     if (review or {}).get("always_human"):
         out += ["", "👤 사람 확인 필요: " + ", ".join(review["always_human"])]
+    # 2026-11-26 운영자 요청: 링크 주석([F#]·사실별 인용·출처 주소) 없이 글만 — 출처 대조는 02b 가 한다
     if ko:
-        out += ["", "## 블로그 (한국어 번역)", "", ko["blog"], "", "## 원문(영어) — 블로그", "", blog_text(draft)]
+        out += ["", "## 블로그 (한국어 번역)", "", no_refs(ko["blog"]), "", "## 원문(영어) — 블로그", "", no_refs(blog_text(draft))]
     else:
-        out += ["", "## 블로그", "", blog_text(draft)]
+        out += ["", "## 블로그", "", no_refs(blog_text(draft))]
     if shortform_on():
         out += ["", "## 숏폼 대본", "", script_text(draft)]
-    out += ["", "## 사실과 원문 인용"]
-    for f in draft.get("facts", []):
-        out.append(f"- [{f['id']}] {f['text']}\n  > {f.get('quote', '')}\n  {f['url']}")
     doc = path / f"{draft['id']}.md"
     doc.write_text("\n".join(out) + "\n", encoding="utf-8")
     return doc
+
+
+REF_MARK = re.compile(r"\s?\[(?:R:)?F\d+(?:\s*[,，]\s*(?:R:)?F\d+)*\]")
+
+
+def no_refs(text: str) -> str:
+    """검수 메시지·첨부에서 [F#] 사실 표시를 뺀다 (2026-11-26 운영자 요청: 링크 주석 없이 글만)."""
+    return REF_MARK.sub("", text or "")
 
 
 def code(draft_id: str) -> str:
@@ -205,16 +212,14 @@ def draft_message(path: Path, number: int, total: int) -> str:
         if f.get("quote") and len(f["quote"]) < 400:
             out.append(f"   ↳ 걸린 곳: “…{f['quote'].strip()}…”")
     medical = medical_sentences(draft)
-    out += ["", f"🩺 의료 정보 확인 ({len(medical)}문장) — 문장과 출처가 맞는지 봐 주세요"]
-    for i, (text, urls) in enumerate(medical):
-        out.append(f"• {ko['medical'][i] if ko else text}")
-        out += [f"   ↳ {u}" for u in urls]
+    out += ["", f"🩺 의료 정보 확인 ({len(medical)}문장)"]
+    for i, (text, _urls) in enumerate(medical):
+        out.append(f"• {no_refs(ko['medical'][i] if ko else text)}")
     practice = medical_sentences(draft, lambda f: f.get("kind") == PRACTICE_KIND)
     if practice:  # 블로그에는 병원 링크 없이 "[clinic websites]" 로만 나간다
-        out += ["", f"🏥 병원 사이트 공통 정보 ({len(practice)}문장) — 블로그엔 병원명·링크 없이 게시, 근거 병원 확인용"]
-        for i, (text, urls) in enumerate(practice):
-            out.append(f"• {ko['practice'][i] if ko else text}")
-            out += [f"   ↳ {u}" for u in urls]
+        out += ["", f"🏥 병원 사이트 공통 정보 ({len(practice)}문장) — 블로그엔 병원명·링크 없이 게시"]
+        for i, (text, _urls) in enumerate(practice):
+            out.append(f"• {no_refs(ko['practice'][i] if ko else text)}")
     if shortform_on():
         out += ["", "🎬 숏폼 대본"]
         for i, ln in enumerate(sf.get("lines", []), 1):
@@ -222,7 +227,7 @@ def draft_message(path: Path, number: int, total: int) -> str:
             out.append(f"{i}. {ko['script'][i - 1] if ko and ko['script'] else ln.get('voice', '')}{refs}")
         out.append(f"화면 표기: {sf.get('on_screen_disclosure', '')}")
     if ko:  # 숏폼이 없으니 블로그 전문(한국어)을 바로 읽게 한다
-        out += ["", f"📝 블로그 전문 (한국어 번역) — 영어 제목: {blog.get('title', '')}", "", ko["blog"]]
+        out += ["", f"📝 블로그 전문 (한국어 번역) — 영어 제목: {blog.get('title', '')}", "", no_refs(ko["blog"])]
     else:
         sections = re.findall(r"(?m)^##\s+(.+)$", blog.get("markdown", ""))
         out += ["", f"📝 블로그: {blog.get('title', '')}" + (f" ({' · '.join(s.strip() for s in sections)})" if sections else ""),
@@ -270,12 +275,9 @@ def draft_messages(stage: str = "drafts") -> list[str]:
 
 
 def _draft_summary(path: Path, draft: dict, review: dict | None) -> list[str]:
-    """번호 줄 아래에 붙는 요약: 블로그 구성 · 걸린 항목 · 대본 전문."""
-    blog = draft.get("blog") or {}
-    sections = re.findall(r"(?m)^##\s+(.+)$", blog.get("markdown", ""))
-    out = [f"   📝 블로그: {blog.get('title', '')}" + (f" — {blog['meta_description']}" if blog.get("meta_description") else "")]
-    if sections:
-        out.append("      " + " · ".join(s.strip() for s in sections[:8]))
+    """번호 줄 아래: 걸린 항목만 (2026-12-10 운영자 요청 — 전문은 첨부로 가므로 제목·구성 요약은 넣지 않고,
+    문제가 있을 때만 그 부분을 앞에 적는다)."""
+    out: list[str] = []
     issues = _issues(review)
     for f in issues[:MAX_ISSUES]:
         out.append(f"   {ISSUE_ICON[f['severity']]} {f['message'][:140]}")
@@ -460,6 +462,12 @@ def apply(reply: str, stage: str = "drafts", confirm: bool = False) -> list[str]
     # 글번호로 답해도 된다: W46-03 / w46 03 / W4603 (2026-11-05 — 띄어 쓴 답장이 해석 실패)
     reply = re.sub(r"(?i)\bW(\d{2})[-\s]?(\d{2})\b",
                    lambda m: codes.get(f"W{m.group(1)}-{m.group(2)}", m.group(0)), reply)
+    # 번호표에 없는 글번호 = 이미 다른 단계(자동 승인 등) — "해석할 수 없는 답장" 대신 어디 있는지 알린다 (2026-11-26)
+    for m in re.finditer(r"(?i)\bW(\d{2})[-\s]?(\d{2})\b", reply):
+        found = [(s, p.name) for s in STATES for p in content_dir(s).glob(f"*-W{m.group(1)}-{m.group(2)}-*") if p.is_dir()]
+        where = ", ".join(s for s, _ in found) or "어느 단계에도 없음"
+        raise ReplyError(f"W{m.group(1)}-{m.group(2)} 은 이번 {stage} 검수 번호표에 없습니다 (지금: {where})."
+                         + (" 이미 승인된 글입니다 — 막으려면 `승인글` 로 번호 확인 → `N 되돌리기`" if any(s == "approved" for s, _ in found) else ""))
     commands = parse_reply(reply)
     # 전부 검증한 뒤에 실행한다 (한 줄이 틀려 일부만 처리되는 일이 없도록)
     stage_of = {"approve": {"drafts"}, "revise": {"drafts"}, "reject": {"drafts", "rendered", "approved"}, "publish_ok": {"rendered"},

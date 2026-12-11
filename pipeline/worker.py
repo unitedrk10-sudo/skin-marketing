@@ -26,12 +26,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO
 
 from pipeline import llm
-from pipeline.common import content_dir, get_logger, load_json, load_yaml, now_iso, run_cli, save_json
+from pipeline.common import content_dir, get_logger, load_env_file, load_json, load_yaml, now_iso, run_cli, save_json
 
 log = get_logger("worker")
 
@@ -242,8 +242,34 @@ def mark_auth_down(err: Exception) -> str | None:
     now = datetime.now(timezone.utc).isoformat()
     save_json(f, {"since": now, "checked_at": now, "error": str(err)[:200]})
     return ("🔑 Claude 로그인이 만료돼 글쓰기(초안·SNS 글·숏폼 대본)를 멈췄습니다. 블로그 게시·오늘의 SNS 글 보내기는 계속됩니다.\n"
-            "PC 에서 다시 로그인하면 30분 안에 자동으로 이어서 합니다 (방법: 터미널에서 `claude setup-token` → 받은 토큰을 Hermes .env 의 "
-            "CLAUDE_CODE_OAUTH_TOKEN 에, 또는 `claude` 실행 후 /login).")
+            "PC 에서 다시 로그인하면 30분 안에 자동으로 이어서 합니다 (방법: 터미널에서 `claude setup-token` → 받은 토큰을 저장소 .env 의 "
+            "CLAUDE_CODE_OAUTH_TOKEN 에 + CLAUDE_TOKEN_EXPIRES 를 1년 뒤 날짜로, 또는 `claude` 실행 후 /login).")
+
+
+TOKEN_WARN_DAYS = (1, 7)  # claude setup-token 토큰(1년) 만료 7·1일 전에 한 번씩 (2026-11-29)
+
+
+def token_expiry_notice(today: date | None = None) -> str:
+    """.env CLAUDE_TOKEN_EXPIRES(YYYY-MM-DD) 기준 만료 알림 — 단계마다 한 번만 (날짜를 바꾸면 처음부터)."""
+    raw = os.environ.get("CLAUDE_TOKEN_EXPIRES", "").strip()
+    if not raw or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return ""
+    try:
+        left = (date.fromisoformat(raw) - (today or date.today())).days
+    except ValueError:
+        log.warning("CLAUDE_TOKEN_EXPIRES 형식이 YYYY-MM-DD 가 아님: %s", raw[:20])
+        return ""
+    step = next((d for d in TOKEN_WARN_DAYS if left <= d), None)
+    f = content_dir() / "worker" / "token_expiry.json"
+    sent = load_json(f) if f.exists() else {}
+    steps = sent.get("steps", []) if sent.get("expires") == raw else []
+    if step is None or step in steps:
+        return ""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    save_json(f, {"expires": raw, "steps": steps + [step]})
+    when = "이미 지났습니다" if left < 0 else "오늘입니다" if left == 0 else f"{left}일 남았습니다"
+    return (f"🔑 Claude 토큰 만료일 {raw} — {when}. PC 터미널에서 `claude setup-token` 으로 새 토큰을 받아 저장소 .env 의 "
+            "CLAUDE_CODE_OAUTH_TOKEN 을 바꾸고 CLAUDE_TOKEN_EXPIRES 를 1년 뒤 날짜로 고쳐 주세요.")
 
 
 def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
@@ -264,8 +290,10 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
     if recovered.exists():
         recovered.unlink()
         notices.append("✅ Claude 로그인 복구 — 멈췄던 글쓰기를 이어서 합니다.")
+    if token_note := token_expiry_notice():
+        notices.append(token_note)
     pending = [] if auth_down else sorted(requests_dir().glob("*.json"))
-    if pending:  # 초안 작성은 수십 분 걸린다 — 오늘의 SNS 글은 기다리게 하지 않고 먼저 보낸다 (2026-10-29)
+    if pending and importlib.import_module("pipeline.social").active():  # 초안 작성은 수십 분 걸린다 — 오늘의 SNS 글은 기다리게 하지 않고 먼저 보낸다 (2026-10-29)
         try:
             if (early := importlib.import_module("pipeline.social").daily_message()) and not (sender or hermes_send)(early):
                 notices.append(early)  # 따로 못 보냈으면 이번 실행 메시지에 붙인다
@@ -334,6 +362,13 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
         failures.append(f"자동 승인 실패: {e}")
         log.exception("자동 승인 실패")
 
+    try:  # 주제 은행 보충 실패로 보류된 주간 후보 — 때가 되면 다시 채워 보낸다 (2026-11-29)
+        if topic_retry := importlib.import_module("pipeline.01_topics").retry_message():
+            notices.append(topic_retry)
+    except Exception as e:  # noqa: BLE001
+        failures.append(f"주간 주제 재시도 실패: {e}")
+        log.exception("주간 주제 재시도 실패")
+
     message = ""
     if changed:
         # 초안마다 메시지를 따로 보내고, 크론 출력(마지막에 도착)은 번호·답장 예시만 담은 요약으로.
@@ -365,7 +400,8 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
 
     social_mod = importlib.import_module("pipeline.social")
     try:
-        if not auth_down and social_mod.pending_paths():  # 블로그에 게시된 새 글 → X·Threads 글 3종 (한 번에 3건, 보내기는 오늘의 글로)
+        social_on = social_mod.active()  # text_social.until 이 지나면 SNS 글을 만들지도 보내지도 않는다 (2026-11-26)
+        if social_on and not auth_down and social_mod.pending_paths():  # 블로그에 게시된 새 글 → X·Threads 글 3종 (한 번에 3건, 보내기는 오늘의 글로)
             try:
                 made, social_failures = social_mod.compose_pending(limit=3)
             except llm.ClaudeAuthExpired as e:
@@ -378,7 +414,7 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
                        for k, i in d["items"].items() if i["status"] == "blocked"]
             if blocked:
                 message = (message + "\n\n" if message else "") + "\n".join(blocked)
-        if not auth_down:  # 공유 실험 글 (한 번에 2건, 보내기는 오늘의 글로)
+        if social_on and not auth_down:  # 공유 실험 글 (한 번에 2건, 보내기는 오늘의 글로)
             try:
                 _made, share_failures = social_mod.compose_shares(limit=2)
                 failures += [f"SNS 실험 글 생성 실패 {f}" for f in share_failures]
@@ -386,16 +422,16 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
                 if msg := mark_auth_down(e):
                     message = (message + "\n\n" if message else "") + msg
                 auth_down = True
-        daily = social_mod.daily_message()  # 오전 9시(한국 시간) 이후 하루 한 번 — 오늘 올릴 글 1개
-        reminder = importlib.import_module("pipeline.site").publish_reminder()  # 게시일(월·수·금)에 올라갈 글이 없으면
+        daily = social_mod.daily_message() if social_on else ""  # 오전 9시(한국 시간) 이후 하루 한 번 — 오늘 올릴 글 1개
+        reminder = importlib.import_module("pipeline.site").publish_reminder()  # 게시일(site.yaml 게시 요일)에 올라갈 글이 없으면
         exp = importlib.import_module("pipeline.experiment")  # 숏폼 화면 소스 실험: 그날 안내·영상이 들어오면 편집
         experiments = "\n\n".join(m for m in (exp.daily_message(), exp.poll_message()) if m)
-        ahead = "" if auth_down else "\n".join(importlib.import_module("pipeline.figures").ensure_upcoming()  # 게시 예정 글: 블로그 그림 먼저
-                          + (importlib.import_module("pipeline.shorts").make_ready()  # 다 찬 주: 숏폼 대본
-                             if (load_yaml("channels.yaml").get("shorts_scripts") or {}).get("enabled", True) else []))
+        # 그림은 초안 검수 때만 만들어 검수 메시지에 같이 보낸다 (2026-12-10 운영자 요청 — 게시 전 별도
+        # 그림 승인 요청은 없앴다). 여기서는 다 찬 주의 숏폼 대본만 미리 만든다.
+        ahead = "" if auth_down else "\n".join(importlib.import_module("pipeline.shorts").make_ready()
+                                               if (load_yaml("channels.yaml").get("shorts_scripts") or {}).get("enabled", True) else [])
         if ahead:  # 2026-10-22 사람 요청: 텔레그램 보고는 잠시 멈춤 — 만들기만 하고 로그에 남긴다
             log.info("미리 만들기: %s", ahead.replace("\n", " | "))
-        figure_ask = importlib.import_module("pipeline.figures").ask_message()  # 게시 전 그림 승인 요청 (2026-11-01)
         try:
             reddit_candidates = "" if auth_down else importlib.import_module("pipeline.reddit").weekly_message()  # 주 1회 후보 (전체 정지 중에는 안 찾음)
         except Exception as e:  # noqa: BLE001
@@ -404,7 +440,7 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
         if reddit_candidates and reddit_target():  # Reddit 전용 방이 있으면 그쪽으로 따로 (못 보내면 기본 방 메시지에 붙인다)
             if hermes_send(reddit_candidates, target=reddit_target()):
                 reddit_candidates = ""
-        for part in (reminder, daily, figure_ask, experiments, reddit_candidates):
+        for part in (reminder, daily, experiments, reddit_candidates):
             if part:
                 message = (message + "\n\n" if message else "") + part
     except Exception as e:  # noqa: BLE001 — SNS 글 실패가 워커 전체를 멈추지 않게
@@ -416,6 +452,7 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 터미널에서 직접 돌릴 때도 LLM·알림 키를 읽게 (크론은 스크립트가 이미 넣어 준다)
     parser = argparse.ArgumentParser(description="Hermes 작업 워커")
     sub = parser.add_subparsers(dest="cmd", required=True)
     rd = sub.add_parser("request-drafts")

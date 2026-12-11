@@ -43,12 +43,17 @@ JOBS: list[tuple[str, str | None, list[dict]]] = [
         {"cmd": ["{git}", "pull", "-q", "--ff-only"], "on_fail": "(코드 업데이트 실패 — 기존 코드로 진행)", "quiet": True},
         _py("pipeline.01_topics", "--next-week", "--from-seed", "6"),  # 초기 주제 목록 소진 후 자동으로 Gemini 조사
     ]),
+    # 주제 은행 — 매월 1일 08:00 유형마다 안 쓴 주제 10개가 되게 Gemini 조사 (2026-11-27, 요일마다 후보 2개)
+    ("skin-topic-bank", "0 8 1 * *", [_py("pipeline.01_topics", "--refill")]),
     ("skin-worker", "every 10m", [_py("pipeline.worker", "run")]),
     # 블로그: 승인된 글이 바뀌었을 때만 Cloudflare Pages 배포 (없으면 조용)
     ("skin-site", "every 1h", [_py("pipeline.site", "deploy")]),
     ("skin-weekly-report", "0 20 * * 0", [_py("pipeline.07_report")]),
     # 코스 주변 피부과 목록 갱신 (심평원 공공데이터, 30일 지난 것만, 키 없으면 조용)
     ("skin-clinics", "0 7 * * 1", [_py("pipeline.clinics", "refresh")]),
+    # 등록 기관 공식 채널 — 매일 03:00 부르면 코드가 고른다: 둘째 월요일 월간 갱신(실패 시 매일 재시도, 3일째도 실패하면 알림),
+    # 그 밖의 월요일 2주마다 등록 목록 기준 변동 점검(바뀌었을 때만 알림, 2027-06-07까지). 할 일 없는 날은 조용
+    ("skin-clinic-contacts", "0 3 * * *", [_py("pipeline.clinic_contacts", "scheduled")]),
     # 월간 유입 분석 (영업용 데이터셋·리포트, 추적기 미설정·클릭 없으면 조용)
     ("skin-analytics", "0 11 1 * *", [_py("pipeline.analytics", "report")]),  # 매월 1일 11:00 (지난달)
     # 영어 공개 데이터 분기 갱신 (심평원 전국 조회 → /data/, 다음 배포 때 반영)

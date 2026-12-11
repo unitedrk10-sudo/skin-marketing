@@ -33,6 +33,7 @@ from pipeline.common import (
     get_logger,
     iso_week,
     load_draft,
+    load_env_file,
     load_json,
     load_yaml,
     now_iso,
@@ -49,8 +50,10 @@ FACT_ID = re.compile(r"\bF\d+\b")
 
 MAX_SOURCES = 12      # 작성 모델에 넘기는 페이지 수
 MIN_SOURCES = 5       # 이보다 적으면 작성 모델이 직접 추가 검색 (stage write_search)
-SOURCE_CHARS = 12000  # 페이지당 넘기는 본문 길이
+SOURCE_CHARS = 60000  # 페이지당 넘기는 본문 길이 — 참고문헌을 떼면 논문 한 편이 대개 이 안에 들어온다 (2026-12-10)
+SOURCE_TOTAL = 200000  # 모든 출처 합계 상한. 넘으면 페이지마다 똑같이 나눈다 (프롬프트가 모델 한도를 넘지 않게)
 MIN_PAGE_CHARS = 500  # 이보다 짧은 본문은 스크립트 렌더링·차단 페이지로 보고 뺀다
+MIN_LAW_CHARS = 100  # 법령 조문 (web.law_page)
 MIN_FACTS = 5
 # 병원 사이트는 단일 출처로 쓰지 않는다. 실무 정보(상담 절차·언어 지원·예약·패키지 구성)만, 서로 다른 병원
 # MIN_CLINIC_AGREE 곳 이상이 같은 내용일 때 kind "practice" 사실로 — 블로그엔 링크 없이 "several clinic websites".
@@ -61,6 +64,28 @@ CLINIC_CHARS = 6000
 
 def _revision(note: str | None) -> str:
     return f"\nREVISION REQUEST from the human reviewer (must be addressed): {note}\n" if note else ""
+
+
+def used_sources(draft: dict | None) -> list[dict]:
+    """이전 초안이 실제로 인용한 출처 — 다시 쓸 때 후보 맨 앞에 둔다 (2026-12-10: 재생성마다 출처를 새로
+    검색해서, 통증 사실을 주던 논문이 통째로 빠지고 그 섹션이 사라졌다). 인용 안 한 출처는 자리만 차지한다."""
+    if not draft:
+        return []
+    cited = set(re.findall(r"\[(F\d+)\]", (draft.get("blog") or {}).get("markdown", "")))
+    urls = {f.get("url") for f in draft.get("facts", []) if f.get("id") in cited and f.get("url")}
+    return [{"url": s["url"], "title": s.get("title", "")} for s in draft.get("sources", []) if s.get("url") in urls]
+
+
+def _previous(draft: dict | None) -> str:
+    """수정은 처음부터 다시 쓰는 것이라 이전 글을 못 봤다 (2026-12-10) — 고칠 대상을 보여 준다."""
+    md = (draft or {}).get("blog", {}).get("markdown", "")
+    if not md:
+        return ""
+    return ("\n## The draft you are revising\nApply the revision request to this version and keep everything else it "
+            "says that the pages below still support — the same sections, in the same order, unless the request says "
+            "otherwise. Do NOT carry a fact over unless its quote is on one of the pages below: build the fact list "
+            "again from those pages. If a point in this version has no support in the pages, drop it and say so is "
+            f"not covered rather than keeping it.\n<previous_version>\n{md}\n</previous_version>\n")
 
 
 # ---------------- 1·2. 출처 ----------------
@@ -136,7 +161,8 @@ def fetch_sources(candidates: list[dict], sponsor: dict | None = None) -> list[d
         pages = list(pool.map(lambda s: web.get(s["url"]), todo))
     sources = []
     for s, (status, text) in zip(todo, pages):
-        if status != 200 or len(text) < MIN_PAGE_CHARS:
+        # 법령 조문은 API 본문이라 짧아도 진짜다 (유치법 제8조 476자) — 렌더링·차단 화면 걸러내기는 웹 페이지에만
+        if status != 200 or len(text) < (MIN_LAW_CHARS if web.law_article(s["url"]) else MIN_PAGE_CHARS):
             log.info("출처 제외 (%s, 본문 %d자): %s", status or "연결 오류", len(text), s["url"])
             continue
         title = affiliates.source_title(s["url"], s["title"], text)  # 올리브영 제품 페이지는 실제 페이지 제목으로
@@ -150,14 +176,18 @@ def fetch_sources(candidates: list[dict], sponsor: dict | None = None) -> list[d
 
 
 def sources_text(sources: list[dict]) -> str:
-    return "\n\n".join(f"[{s['id']}] {s['title'] or s['url']}\nURL: {s['url']}\n<page>\n{s['text'][:SOURCE_CHARS]}\n</page>"
+    """출처 페이지는 되도록 전문을 넘긴다 (2026-12-10: 12,000자에서 잘려 논문의 방법·안전성 절을 못 읽었다)."""
+    total = sum(min(len(s["text"]), SOURCE_CHARS) for s in sources)
+    cap = SOURCE_CHARS if total <= SOURCE_TOTAL else max(8000, SOURCE_TOTAL // max(len(sources), 1))
+    return "\n\n".join(f"[{s['id']}] {s['title'] or s['url']}\nURL: {s['url']}\n<page>\n{web.excerpt(s['text'], cap)}\n</page>"
                        for s in sources)
 
 
 # ---------------- 3. 작성 ----------------
 
 def write_draft(topic: dict, sources: list[dict], note: str | None, rules: str | None = None,
-                travel: str = "", clinic_pages: list[dict] | None = None) -> tuple[dict, str]:
+                travel: str = "", clinic_pages: list[dict] | None = None,
+                previous: dict | None = None) -> tuple[dict, str]:
     channels = load_yaml("channels.yaml")
     lo, hi = channels["shortform"]["duration_sec"]
     words_lo, words_hi = channels["blog"]["words"]
@@ -170,6 +200,7 @@ def write_draft(topic: dict, sources: list[dict], note: str | None, rules: str |
         hook=topic.get("hook", ""),
         keywords=", ".join(topic.get("keywords", [])),
         revision_note=_revision(note),
+        previous_draft=_previous(previous),
         travel_context=travel,
         duration=f"{lo}-{hi}",
         month=date.today().strftime("%B %Y"),
@@ -306,18 +337,26 @@ def pinned_sources(note: str | None) -> list[dict]:
     return [{"url": u.rstrip("."), "title": ""} for u in dict.fromkeys(NOTE_URL.findall(note or ""))]
 
 
-def compose(topic: dict, note: str | None = None, sponsor: dict | None = None) -> dict:
+def seed_sources(topic: dict) -> list[dict]:
+    """초기 주제 목록(seed_topics.yaml)에 적어 둔 출처도 검색 결과 앞에 넣는다 (2026-11-26 — 전에는 주제에 실려 오기만 하고
+    쓰이지 않았다). 법령 조문은 law.go.kr 한글 주소로 적으면 법령 API 본문이 출처가 된다 (web.law_page).
+    Gemini 주제 조사가 붙인 sources(트렌드 근거)는 넣지 않는다 — seed 주제만."""
+    return [s for s in topic.get("sources") or [] if topic.get("seed_id") and str(s.get("url", "")).startswith("http")]
+
+
+def compose(topic: dict, note: str | None = None, sponsor: dict | None = None,
+            previous: dict | None = None) -> dict:
     rules = sponsors.rules_text(sponsor) if sponsor else None
     if sponsor:  # 스폰서 "병원 중심 코스" 글만 관광 데이터를 받는다 (병원 권역 기준)
         travel = attractions.context(topic, home=sponsor) if topic.get("course") else ""
     else:  # 여행 축: 관광지 속성·코스 규칙·맛집 트렌드
         travel = attractions.context(topic)
     candidates, clinic_candidates = search_sources(topic, note, rules, travel)
-    sources = fetch_sources(pinned_sources(note) + candidates, sponsor)
+    sources = fetch_sources(pinned_sources(note) + seed_sources(topic) + used_sources(previous) + candidates, sponsor)
     # 스폰서 글에는 광고주 외 다른 병원이 들어가면 안 되므로 병원 공통 정보를 쓰지 않는다
     clinic_pages = [] if sponsor else fetch_clinic_pages(clinic_candidates)
     log.info("출처 %d곳 확보 (병원 공통 정보용 %d곳): %s", len(sources), len(clinic_pages), topic["title"])
-    written, writer = write_draft(topic, sources, note, rules, travel, clinic_pages)
+    written, writer = write_draft(topic, sources, note, rules, travel, clinic_pages, previous)
     facts = verify_facts(written.get("facts"), sources, clinic_pages)
     if len(facts) < MIN_FACTS:
         raise llm.LLMError(f"페이지로 확인된 사실이 부족합니다 ({len(facts)}건, 출처 {len(sources)}곳)")
@@ -390,7 +429,7 @@ def revise(draft_id: str, note: str, auto: bool = False) -> str:
         raise ValueError(f"{draft_id} 는 {state}/ 에 있어 수정할 수 없습니다 (drafts/ 만 가능)")
     old = load_draft(path)
     sponsor = sponsors.get(old["sponsor"]["id"]) if old.get("sponsor") else None  # 최신 계약·심의번호 반영
-    draft = compose(old["topic"], note, sponsor)
+    draft = compose(old["topic"], note, sponsor, previous=old)
     for key in ("id", "week", "content_type", "created_at"):
         draft[key] = old[key]
     if sponsor:
@@ -443,6 +482,7 @@ def parse_pick(pick: str, total: int) -> list[int]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 터미널에서 직접 돌릴 때도 LLM 키를 읽게 (크론은 스크립트가 이미 넣어 준다)
     parser = argparse.ArgumentParser(description="초안 생성")
     parser.add_argument("--week")
     parser.add_argument("--pick", help="주제 번호, 예: 1,3,4")

@@ -13,7 +13,7 @@ import re
 import unicodedata
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 FETCH_TIMEOUT = 20
 USER_AGENT = "Mozilla/5.0 (compatible; skin-marketing-source-check/1.0)"
@@ -62,17 +62,67 @@ def ncbi_api_url(url: str) -> str | None:
     return None
 
 
+LAW_HOSTS = {"law.go.kr"}  # host() 는 www. 를 뗀다
+LAW_ARTICLE_PATH = re.compile(r"/법령/([^/]+)/제(\d+)조(?:의(\d+))?/?")
+
+
+def law_article(url: str) -> tuple[str, str] | None:
+    """law.go.kr 한글 주소(/법령/<법령명>/제N조[의M]) → (법령명, "N" 또는 "N의M"). 다른 주소는 None."""
+    if host(url) not in LAW_HOSTS:
+        return None
+    m = LAW_ARTICLE_PATH.fullmatch(unquote(urlparse(url).path))
+    return (m.group(1), m.group(2) + (f"의{m.group(3)}" if m.group(3) else "")) if m else None
+
+
+def law_page(url: str) -> tuple[int, str] | None:
+    """법령 조문 주소는 국가법령정보 API 본문으로 읽는다 (2026-11-26 — law.go.kr 화면은 스크립트로 그려져 본문이 HTML 에 없다).
+    주소의 법령명은 띄어쓰기를 빼고 맞춘다 (의료법시행규칙 = 의료법 시행규칙). 조회 실패는 상태 0 → 출처에서 빠진다."""
+    if not (ref := law_article(url)):
+        return None
+    from pipeline import law_api  # web 은 모든 단계가 쓰므로 법령 API 는 필요할 때만 불러온다
+    name, number = ref
+    try:
+        client = law_api.LawApiClient()
+        law = next((x for x in client.search(name) if x.name.replace(" ", "") == name.replace(" ", "")), None)
+        doc = client.document(law.mst, number) if law else None
+    except law_api.LawApiError:
+        return 0, ""
+    arts = [a for a in (doc.articles if doc else []) if a.number == number]
+    if not arts:
+        return 0, ""
+    return 200, f"{doc.name} (시행 {doc.effective_date})\n" + "\n".join(a.text for a in arts)
+
+
+# 논문 끝 참고문헌 목록은 사실이 없는데 본문의 30% 가까이 차지한다 (2026-12-10: 두 논문에서 73,529자).
+# _fetch 가 태그를 먼저 지우므로 XML <ref-list> 로는 못 떼고 평문에서 뗀다.
+REFS_START = re.compile(r"\b(?:References|Bibliography|REFERENCES)\s+1\.\s+[A-Z]")
+CITATION = re.compile(r"\bdoi\b|et al\.|\b(?:19|20)\d\d\b", re.I)
+
+
+def trim_references(text: str) -> str:
+    """제목 뒤가 번호 매긴 인용 목록처럼 보일 때만 그 뒤를 버린다 (본문 중간의 'references' 언급은 건드리지 않는다)."""
+    for m in REFS_START.finditer(text):
+        if m.start() < len(text) * 0.4:
+            continue
+        tail = text[m.start():]
+        if len(tail) > 2000 and len(CITATION.findall(tail)) >= 20:
+            return text[:m.start()].rstrip()
+    return text
+
+
 def fetch_page(url: str) -> tuple[int, str]:
     """(HTTP 상태, 본문 텍스트). 연결 실패는 상태 0. PDF(FDA 문서·논문 등)는 글자를 뽑는다.
-    PMC·PubMed 논문은 E-utilities 로 받는다 (웹 페이지는 봇 확인 화면)."""
+    PMC·PubMed 논문은 E-utilities 로 받는다 (웹 페이지는 봇 확인 화면). 법령 조문은 국가법령정보 API 로."""
+    if law := law_page(url):
+        return law
     if api := ncbi_api_url(url):
         status, text = _fetch(api)
-        if status == 200 and text.lstrip().startswith("<"):
-            text = html_to_text(re.sub(r"(?is)<(ref-list|back)\b.*?</\1>", " ", text))  # 참고문헌 목록은 뺀다
-        return status, text
+        return status, trim_references(text) if status == 200 else text
     status, text = _fetch(url)
+    if status == 200:
+        text = trim_references(text)
     if status == 200 and text and (pid := oliveyoung_product_id(url)) and (info := oliveyoung_product_info(pid)):
-        # 제목 바로 뒤에 — 페이지 뒤쪽은 메뉴·리뷰라 작성·검수에 넘기는 앞부분(12,000자)에서 잘린다
+        # 제목 바로 뒤에 — 페이지 뒤쪽은 메뉴·리뷰라 작성·검수에 넘기는 앞부분에서 잘린다
         head, sep, rest = text.partition(OLIVE_YOUNG_TITLE_END)
         text = f"{head}{sep}{info}{rest}" if sep else text + info
     return status, text
@@ -214,3 +264,27 @@ def quote_in_page(quote: str, page: str) -> bool:
     """인용문(공백·따옴표·대시 차이 무시)이 페이지 본문에 그대로 있는지. 너무 짧은 인용은 근거로 인정하지 않는다."""
     q = _normalize(quote).strip(" .,\"'")
     return len(q) >= 20 and q in _normalize(page)
+
+
+# 논문은 서론·결과가 앞, 방법·안전성이 뒤에 온다. 앞에서 자르면 마취·통증·이상반응을 못 본다 (2026-12-10 —
+# Re2O 글이 세 번 다시 써도 같은 논문의 "경미한 홍반·부기는 저절로 가라앉았다"(21,390자)를 쓰지 못했다)
+READER_CUES = re.compile(r"an(?:a)?esthe|numb|lidocain|\bpain\b|discomfort|adverse|safety profile|tolerab"
+                         r"|erythema|swelling|bruis|redness|downtime|recover|side effect", re.I)
+
+
+def excerpt(text: str, limit: int) -> str:
+    """limit 자가 넘는 페이지는 앞부분에 더해 독자 질문 단서가 있는 뒤쪽 구간을 이어 붙인다."""
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    parts, used, pos = [text[:head]], head, head
+    for m in READER_CUES.finditer(text, head):
+        if m.start() < pos:
+            continue
+        a, b = max(pos, m.start() - 400), min(len(text), m.end() + 600)
+        if used + (b - a) > limit:
+            break
+        parts.append(text[a:b])
+        used += b - a
+        pos = b
+    return " … ".join(parts)

@@ -21,7 +21,11 @@ Do NOT repeat or closely overlap these recent topics:
 
 {{rules}}
 
+how_to topics explain how a foreign visitor uses Korean clinics: checking what a doctor's title means, what happens in a consultation, who performs the procedure, reading a quote, entry and timing practicalities. Explain how to check, from laws and official pages — never name, rank or recommend clinics.
+
 The weekly skincare topic is an Olive Young pick list for one concrete need after a skin treatment or on a trip (for example gentle sunscreen, simple moisturizer, mild cleanser): state the selection criteria, then give several products as examples. No ranking and no "best" claim.
+
+Seasonal events (markets, light shows, festivals, rinks): propose one only if it runs during the next six weeks, and state the event name and this year's dates in why_now. Event topics are checked against official dates and dropped when they cannot be confirmed or have ended. Do not state medical numbers or mechanisms (hours to stay upright, what causes swelling) in the angle or why_now — phrase them as the reader's question; the draft step finds sources.
 
 Each topic must be answerable purely with public, sourceable information and must not require naming any clinic or doctor.
 

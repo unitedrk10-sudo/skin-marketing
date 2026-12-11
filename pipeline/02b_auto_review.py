@@ -47,7 +47,7 @@ from pipeline.common import (
 log = get_logger("02b_auto_review")
 
 GRADE_ICON = {"pass": "✅", "caution": "⚠️", "pending": "⏳", "block": "⛔"}
-PAGE_CHARS = 15000
+PAGE_CHARS = 60000  # 작성 모델이 본 만큼은 검수도 봐야 한다 (02_draft.SOURCE_CHARS 와 같게, 2026-12-10)
 AI_DISCLOSURE = re.compile(r"AI[- ]generated", re.I)
 BLOG_DISCLOSURE = re.compile(r"produced with AI assistance", re.I)
 FACT_REF = re.compile(r"\[(F\d+)\]")
@@ -408,10 +408,10 @@ def check_sources(draft: dict, fetch=fetch_page) -> tuple[list[Finding], list[di
             findings.append(Finding("sources", "caution", f"출처 본문 추출 불가(스캔 PDF·스크립트 렌더링 등) — 사람이 확인 [{ids}]", url))
             continue
         if external:  # 본문 대조는 Claude Code 가 한다 — 수집한 본문을 넘긴다
-            entry["page_excerpt"] = page[:PAGE_CHARS]
+            entry["page_excerpt"] = web.excerpt(page, PAGE_CHARS)
             findings.append(Finding("sources", "pending", f"출처 본문 대조 대기 [{ids}]", url))
             continue
-        text = render(read_prompt("source_check"), url=url, page=page[:PAGE_CHARS],
+        text = render(read_prompt("source_check"), url=url, page=web.excerpt(page, PAGE_CHARS),
                       claims="\n".join(f"[{f['id']}] {f['text']}" for f in facts))
         data, _ = llm.generate_json("source_check", text)
         verdicts = {r.get("id"): r for r in data.get("results", [])}

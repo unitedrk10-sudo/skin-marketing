@@ -13,6 +13,7 @@ llms.txt, rss.xml. 스폰서 글: 광고 배지·표시, 병원 링크 rel="spon
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import importlib
 import html
@@ -30,7 +31,7 @@ from urllib.parse import urlparse
 
 import markdown
 
-from pipeline import affiliates, clinics, naver_trends, og, site_images, site_links, sponsors, tracker
+from pipeline import affiliates, clinic_contacts, clinics, naver_trends, og, site_images, site_links, sponsors, tracker
 from pipeline.common import (PRACTICE_KIND, ROOT, content_dir, draft_dirs, get_logger, is_medical_fact, load_draft, load_json,
                              load_review, load_yaml, run_cli, save_json, slugify)
 
@@ -43,6 +44,10 @@ REGISTRY_AXES = {"procedure", "price_guide", "how_to", "procedure_travel", "trav
 REGISTRY_KEY = "_registry"
 CLINIC_LIST_AXES = {"procedure_travel", "travel_guide"}  # 코스 주변 피부과 목록을 붙이는 글 (중립 여행 글만)
 CLINIC_KEY = "_clinic"  # 주변 병원 목록의 병원별 사이트 링크 (tracked_links.json 키: _clinic:<draft_id>:<병원 id>)
+CONTACT_KEY = "_contact"  # 등록 기관의 공식 채널 (키: _contact:<등록번호>:<채널 종류>, 2026-11-30 pipeline/clinic_contacts.py)
+# shortcut: 처음 켤 때 등록 기관 수천 곳의 추적 링크를 한 빌드에 다 만들지 않는다 — 나머지는 다음 빌드에서 (그동안은 바로 연결)
+CONTACT_LINKS_PER_BUILD = 200
+CLINICS_PATH = "/clinics/"
 FACT_REF = re.compile(r"\s?\[(F\d+)\]")
 FAQ_HEADING = re.compile(r"^(##|###)\s+.*\b(FAQ|Frequently Asked Questions)\b", re.I | re.M)
 SAFE_HREF = re.compile(r"^(https?://|/|#|mailto:)", re.I)
@@ -112,7 +117,14 @@ def publish_schedule() -> dict | None:
         return None
     days = [WEEKDAYS.index(d.lower()[:3]) for d in cfg["days"]]
     slots = {WEEKDAYS.index(d.lower()[:3]): str(g) for d, g in (cfg.get("slots") or {}).items()}
-    return {"days": days, "hour": int(cfg.get("hour", 7)), "slots": {d: g for d, g in slots.items() if d in days}}
+    starts = {WEEKDAYS.index(d.lower()[:3]): str(v) for d, v in (cfg.get("starts") or {}).items()}
+    return {"days": days, "hour": int(cfg.get("hour", 7)), "slots": {d: g for d, g in slots.items() if d in days}, "starts": starts}
+
+
+def is_publish_day(rule: dict, day) -> bool:
+    """게시 요일이고, 새로 늘린 요일이면 시작일(site.yaml publish_schedule.starts) 이후 — 2026-11-26 화요일 칸은 12/7 주부터라
+    그 전 화요일을 '빈 날'로 알리지 않는다."""
+    return day.weekday() in rule["days"] and day.isoformat() >= (rule.get("starts") or {}).get(day.weekday(), "")
 
 
 def slot_group(draft: dict) -> str | None:
@@ -162,7 +174,7 @@ def apply_schedule(posts: list[dict], include_scheduled: bool = False) -> list[d
             group = slot_group(p["draft"])
             slots = rule.get("slots") or {}
             allowed = [d for d, g in slots.items() if g == group] or rule["days"]  # 정해진 요일이 없는 유형은 아무 게시 요일
-            while day.weekday() not in allowed or day.isoformat() in taken:
+            while day.weekday() not in allowed or not is_publish_day(rule, day) or day.isoformat() in taken:
                 day += timedelta(days=1)
             at = datetime(day.year, day.month, day.day, rule["hour"], tzinfo=KST)
             sched[did] = {"date": day.isoformat(), "at": at.isoformat()}
@@ -187,7 +199,7 @@ def reminder_file() -> Path:
 
 
 def publish_reminder(now: datetime | None = None) -> str:
-    """게시일(월·수·금)에 올라갈 글이 없으면 알린다 — 전날 18시 이후, 당일 9시 이후 각 한 번."""
+    """게시일(site.yaml 게시 요일)에 올라갈 글이 없으면 알린다 — 전날 18시 이후, 당일 9시 이후 각 한 번."""
     rule = publish_schedule()
     if not rule:
         return ""
@@ -199,9 +211,9 @@ def publish_reminder(now: datetime | None = None) -> str:
     taken = set(by_date)
     due = []
     tomorrow = now.date() + timedelta(days=1)
-    if now.hour >= REMIND_EVENING and tomorrow.weekday() in rule["days"] and tomorrow.isoformat() not in taken:
+    if now.hour >= REMIND_EVENING and is_publish_day(rule, tomorrow) and tomorrow.isoformat() not in taken:
         due.append(("내일", tomorrow))
-    if now.hour >= 9 and now.date().weekday() in rule["days"] and now.date().isoformat() not in taken:
+    if now.hour >= 9 and is_publish_day(rule, now.date()) and now.date().isoformat() not in taken:
         due.append(("오늘", now.date()))
     sent = load_json(reminder_file()) if reminder_file().exists() else []
     weekend = weekend_check(now, rule, by_date, sent)
@@ -249,7 +261,7 @@ def weekend_check(now: datetime, rule: dict, by_date: dict[str, dict], sent: lis
         return ""
     human = importlib.import_module("pipeline.03_review")
     monday = now.date() + timedelta(days=7 - now.weekday())
-    days = [monday + timedelta(days=d) for d in rule["days"]]
+    days = [day for d in rule["days"] if is_publish_day(rule, day := monday + timedelta(days=d))]
     empty = [d for d in days if d.isoformat() not in by_date]
     waiting = [p for p in draft_dirs("drafts") if (p / "draft.json").exists()]
     sent.append(f"{now.date()}:weekend")
@@ -385,7 +397,9 @@ def _rewrite_links(body: str, sponsor: dict | None, tracked_url: str | None) -> 
 
 
 def render_markdown(md: str) -> str:
-    return markdown.markdown(md, extensions=["extra", "sane_lists", "toc"], output_format="html")
+    out = markdown.markdown(md, extensions=["extra", "sane_lists", "toc"], output_format="html")
+    # 표는 가로 스크롤 상자 안에 — 휴대폰에서 넓은 표가 글 전체를 화면 밖으로 밀었다 (2026-12-07)
+    return out.replace("<table>", '<div class="tscroll"><table>').replace("</table>", "</table></div>")
 
 
 def strip_leading_h1(md: str) -> str:
@@ -456,7 +470,7 @@ html[data-palette=charcoal]{--bg:#F8F6F1;--ink:#1A1A1A;--muted:#6E6A64;--line:#E
 .wl{border:1px solid var(--line);background:var(--surface);border-radius:3px;padding:28px 30px;margin:44px 0}
 .wl .wl-h{display:block;font-family:var(--serif);font-size:30px;line-height:1.15;margin:8px 0 10px}.wl p{margin:0 0 14px;font-size:16px;line-height:1.6}
 .wl form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0 10px}
-.wl input[type=email],.wl select{font:inherit;font-size:15px;padding:13px 14px;border:1px solid var(--line);border-radius:3px;background:var(--bg);color:var(--ink);min-width:0;height:50px;box-sizing:border-box}
+.wl input[type=email],.wl select{font:inherit;font-size:16px;padding:13px 14px;border:1px solid var(--line);border-radius:3px;background:var(--bg);color:var(--ink);min-width:0;height:50px;box-sizing:border-box}
 .wl input[type=email]{flex:1 1 220px}.wl select{flex:1 1 180px}.wl .ck{flex:1 1 100%;font-size:14px;color:var(--muted)}.wl .ck a{color:var(--sage);text-decoration:underline}
 .wl button{border:0;cursor:pointer;font-family:inherit}.wl .hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
 .wl .err{color:var(--accent);font-weight:500}
@@ -514,8 +528,10 @@ filter:saturate(.85)}
 .trend .label{margin-bottom:8px}.trend ul{margin:0 0 8px;padding-left:18px}.trend li{margin:2px 0}
 .trend .note{margin:0;font-size:13px;color:var(--muted)}.trend .note a{color:var(--sage);text-decoration:underline}
 .page.trends{max-width:1040px}.tscroll{overflow-x:auto}.trends td.num{text-align:right;white-space:nowrap}
-.trends td.tg{font-size:14px;min-width:220px}.spark{color:var(--sage);display:block}
-.prose{font-size:17.5px;line-height:1.78}.prose p{margin:0 0 1.15em}
+.trends td.tg{font-size:14px;min-width:220px}.spark{color:var(--sage);display:block}.trends [lang=ko]{word-break:keep-all}.trends .ml{display:none}
+.trends ol.rg{margin:0;padding-left:1.4em}.trends ol.rg li{margin:0 0 4px}.trends a.all{display:block;margin-top:4px}
+@media (max-width:640px){.trends thead{display:none}.trends table,.trends tbody{display:block}.trends tr{display:grid;grid-template-columns:2em 1fr auto;column-gap:10px;row-gap:4px;padding:14px 0;border-bottom:1px solid var(--line)}.trends td{border:0;padding:0}.trends td:nth-child(1){grid-row:1/span 4;text-align:left}.trends td:nth-child(2){grid-column:2}.trends td:nth-child(3){grid-column:3;grid-row:1}.trends td:nth-child(4){grid-column:2/4;text-align:left}.trends td:nth-child(5){grid-column:2/4}.trends td.tg{grid-column:2/4;min-width:0}.trends .ml{display:inline;color:var(--muted)}.trends td.tg .ml{display:block}}
+.prose{font-size:17.5px;line-height:1.78;overflow-wrap:break-word}.prose .tscroll{margin:0 0 1.15em}.prose p{margin:0 0 1.15em}
 .prose h2{font-family:var(--serif);font-weight:400;font-size:38px;line-height:1.1;margin:1.6em 0 .5em;letter-spacing:-.01em;scroll-margin-top:24px}
 .prose h3{font-size:19px;margin:1.4em 0 .4em}.prose ul,.prose ol{padding-left:1.2em}.prose li{margin:.35em 0}
 .prose a{color:var(--accent);text-decoration:underline;text-decoration-color:#D9BFC5;text-underline-offset:3px}
@@ -525,6 +541,23 @@ margin-left:3px;text-decoration:none;white-space:nowrap}
 .prose .box{margin:1.6em 0;padding:1em 1.3em;border:1px solid var(--line);border-radius:4px;background:var(--surface);font-size:16px}
 .prose .box h2{font-size:28px;margin:.2em 0 .5em}.clinics ol{font-size:15px;padding-left:1.4em}
 .adcard{margin:1.2em 0;padding:.7em 1em;border:1px dashed var(--line);border-radius:4px;font-size:15px;background:var(--surface)}
+.reg{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:0 7px;font-size:12px;color:var(--muted)}
+.contacts{margin:.15em 0 .5em;font-size:14px}.cfilter{display:flex;gap:16px;flex-wrap:wrap;margin:1em 0}
+/* 채널 종류 표시 (2026-12-08) — 글자 이름 앞에 작은 색 칸. 그림 파일 없이 CSS 로만 (목록 한 쪽에 2천 줄) */
+.contacts a[data-i]::before{content:attr(data-i);display:inline-block;width:17px;height:17px;margin-right:4px;
+border-radius:4px;font:700 11px/17px system-ui,sans-serif;text-align:center;vertical-align:-3px;color:var(--bg);background:var(--ink)}
+.contacts a[data-i="K"]::before{background:#fee500;color:#3c1e1e}    /* 카카오톡 */
+.contacts a[data-i="L"]::before{background:#06c755;color:#fff}       /* LINE */
+.contacts a[data-i="W"]::before{background:#25d366;color:#fff}       /* WhatsApp */
+.contacts a[data-i="我"]::before{background:#07c160;color:#fff;font-size:10px}  /* WeChat */
+.contacts a[data-i="N"]::before{background:#03c75a;color:#fff}       /* 네이버 예약 */
+.contacts a[data-i="I"]::before{background:#e1306c;color:#fff}       /* 인스타그램 */
+/* 브랜드가 없는 것(예약 페이지·양식·전화·이메일)은 칸 없이 기호만 */
+.contacts a[data-i="📅"]::before,.contacts a[data-i="✉"]::before,.contacts a[data-i="☎"]::before{
+background:none;color:inherit;width:auto;font-size:13px;vertical-align:baseline}
+.cfilter select{font:inherit;padding:4px 8px;max-width:100%}.az{display:flex;flex-wrap:wrap;gap:4px;width:100%}
+.az button{font:inherit;font-size:14px;min-width:36px;min-height:36px;padding:2px 6px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:4px;cursor:pointer}
+.az button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.clist{padding-left:1.4em}.clist li{margin:.7em 0}
 .sources{border-top:1px solid var(--line);margin-top:48px;padding-top:8px;font-size:15px}
 .sources h2{font-size:30px}.sources li{margin:.5em 0;word-break:break-word}.sources a{color:var(--ink)}
 /* 이어서 읽기 (2026-11-10, pipeline/site_links.py) — 사이트 안 글 링크만 */
@@ -546,11 +579,12 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{border:1px solid 
 html:lang(ko) .page{font-family:"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",var(--sans);word-break:keep-all}
 html:lang(ko) .page h1,html:lang(ko) .page h2{font-family:inherit;font-weight:700;letter-spacing:-.02em}
 html:lang(ko) .page h1{font-size:44px;line-height:1.25}html:lang(ko) .page h2{font-size:24px}
-@media (max-width:760px){.wrap{padding-left:20px;padding-right:20px}.hd nav{display:none}.hero-img{min-height:0;aspect-ratio:6/5}.side{padding-top:0}.hero{grid-template-columns:1fr;gap:28px;padding:32px 0 44px}
+@media (max-width:900px){.hd-in{flex-wrap:wrap;height:auto;padding-top:16px}.hd nav{display:flex;gap:22px;width:100%;overflow-x:auto;white-space:nowrap;padding:12px 0 14px;scrollbar-width:none}.hd nav a{margin-left:0}}
+@media (max-width:760px){.wrap{padding-left:20px;padding-right:20px}.hero-img{min-height:0;aspect-ratio:6/5}.side{padding-top:0}.hero{grid-template-columns:1fr;gap:28px;padding:32px 0 44px}
 .hero h1{font-size:48px}.hero-img{order:-1}.proof{grid-template-columns:1fr}.proof div{padding:20px 0!important;border-left:0!important}
-.proof div+div{border-top:1px solid var(--line)}.sec{margin-top:56px}.sec-hd h2{font-size:34px}
+.proof div+div{border-top:1px solid var(--line)}.sec{margin-top:56px}.sec-hd{gap:16px}.sec-hd h2{font-size:34px;line-height:1.1}.sec-hd a{white-space:nowrap}
 .feat,.grid,.band-in,.ft-in{grid-template-columns:1fr;gap:28px}.feat h3{font-size:34px}.band-in{padding-top:56px;padding-bottom:56px}
-.art-fig{margin:28px 0}.art-fig img{width:100%;height:auto;border-radius:18px;display:block}.art-fig figcaption{font-size:14px;color:#5b6b62;margin-top:8px}.band h2{font-size:36px}.art-hd h1{font-size:42px}.art-grid{grid-template-columns:1fr;gap:20px;padding-top:32px}.side{position:static}
+.art-fig{margin:28px 0}.art-fig img{width:100%;height:auto;border-radius:18px;display:block}.art-fig figcaption{font-size:14px;color:#5b6b62;margin-top:8px}.band h2{font-size:36px}.art-hd h1{font-size:42px}.art-grid{grid-template-columns:minmax(0,1fr);gap:20px;padding-top:32px}.prose .tscroll th,.prose .tscroll td{min-width:9em}.side{position:static}
 .glance{padding:20px}.glance dl{grid-template-columns:1fr;gap:4px}.glance dt{margin-top:10px}.art-img img{aspect-ratio:4/3}.page h1{font-size:40px}}
 """
 
@@ -566,7 +600,7 @@ def page(cfg: dict, title: str, body: str, *, path: str, description: str = "", 
         f"<title>{esc(title)}</title>", f'<meta name="description" content="{esc(description or cfg["description"])}">',
         f'<meta property="og:title" content="{esc(title)}">', f'<meta property="og:site_name" content="{esc(cfg["name"])}">',
         f'<meta property="og:description" content="{esc(description or cfg["description"])}">',
-        f'<meta property="og:type" content="{"article" if path.count("/") == 2 and path not in ("/about/", "/privacy/", "/treatments/", "/partners/", "/data/", "/trends/") else "website"}">',
+        f'<meta property="og:type" content="{"article" if path.count("/") == 2 and path not in ("/about/", "/privacy/", "/treatments/", "/partners/", "/data/", "/trends/", CLINICS_PATH) else "website"}">',
         '<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">'
         '<link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">'
         '<meta name="theme-color" content="#FBF9F6">',
@@ -785,37 +819,164 @@ def clinic_link_key(draft_id: str, cid: str) -> str:
     return f"{CLINIC_KEY}:{draft_id}:{cid}"
 
 
-def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None) -> str:
+def google_map_url(name: str, addr: str) -> str:
+    return "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(f"{name} {addr}".strip())
+
+
+def naver_map_url(name: str, addr: str) -> str:
+    """상호 + 시·군·구만 — 층·건물명·(동)까지 붙은 전체 주소를 같이 넣으면 네이버 지도 검색이 장소를 못 찾는다."""
+    words = addr.split()
+    area = []
+    for w in words[1:]:
+        if not re.fullmatch(r"[가-힣]+[시군구]", w):
+            break
+        area.append(w)
+    return "https://map.naver.com/p/search/" + urllib.parse.quote(" ".join([name, *area]).strip())
+
+
+CONTACT_LABEL = {"naver_booking": "Naver booking", "site_booking": "booking page", "kakao": "KakaoTalk", "whatsapp": "WhatsApp",
+                 "line": "LINE", "site_form": "inquiry form", "instagram": "Instagram", "wechat": "WeChat", "email": "email"}
+CONTACT_ROLE = {"booking": "booking", "consult": "consultation", "sns": "social media", "phone": "international desk"}
+CONTACT_ICON = {"kakao": "K", "line": "L", "whatsapp": "W", "wechat": "我", "naver_booking": "N", "instagram": "I",
+                "site_booking": "📅", "site_form": "✉", "tel": "☎", "email": "✉"}   # 색은 CSS (.contacts a[data-i])
+CONTACT_NOTE = ("We do not book, arrange or receive any information about your contact with a clinic. "
+                "Contact links are not shown to visitors in Korea.")
+
+
+def contact_row_html(entry: dict, urls: dict[str, str] | None = None) -> str:
+    """등록 기관의 공식 채널 한 줄 (예약 → 상담 → SNS → 국제진료센터 전화·이메일, pipeline/clinic_contacts.py).
+    한국 방문자에게는 숨긴다 (data-geo-ad — 외국인환자 유치 국내 광고 시비 차단, 의료법 §56②12). 링크 이름 = 영문 등록 이름."""
+    esc = html.escape
+    groups: dict[str, list[str]] = {}
+    for c in entry["channels"]:
+        direct = c["type"] in ("tel", "email")
+        label = c.get("label") if c["type"] == "tel" else CONTACT_LABEL[c["type"]]
+        href = c["url"] if direct else (urls or {}).get(f"{entry['no']}:{c['type']}") or c["url"]
+        target = "" if direct else ' target="_blank"'
+        icon = f' data-i="{CONTACT_ICON[c["type"]]}"' if c["type"] in CONTACT_ICON else ""
+        groups.setdefault(c["role"], []).append(
+            f'<a href="{esc(href)}" rel="nofollow noopener"{target}{icon} aria-label="{esc(entry["name_en"])}: {esc(label)}">{esc(label)}</a>')
+    if not groups:
+        return ""
+    parts = " · ".join(" · ".join(links) + f" ({CONTACT_ROLE[role]})" for role, links in groups.items())
+    return f'<p class="contacts" data-geo-ad hidden>{esc(entry["name_en"])}: {parts}</p>'
+
+
+def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None, cfg: dict | None = None,
+                          contact_urls: dict[str, str] | None = None) -> str:
     """여행 글 코스 주변 피부과 전부 (심평원 공공데이터, 거리순, 추천·순위 없음, 광고주 표시). pipeline/clinics.py
-    clinic_urls: 병원 id → 추적 링크. 없으면 병원 사이트로 바로 — 어느 쪽이든 모든 병원에 같은 'website' 링크."""
+    clinic_urls: 병원 id → 추적 링크. 없으면 병원 사이트로 바로 — 어느 쪽이든 모든 병원에 같은 'website' 링크.
+    cfg clinic_contacts (2026-11-30): 모든 병원에 네이버 지도, 검증을 통과한 등록 외국인환자 유치 기관에만 등록 표시와
+    그 병원 공식 채널 줄 (순서·모양은 그대로, 한국 방문자에게 채널 숨김)."""
     stops = clinics.directory(_post_text(post["draft"]))
     if not stops:
         return ""
     esc = html.escape
+    public = clinic_contacts.public() if (cfg or {}).get("clinic_contacts") else None
+    registered = public["by_hira"] if public else None
     parts = []
     for stop in stops:
         rows = []
         for c in stop["clinics"]:
             ad = c["advertiser"]
             tag = f' <span class="badge">Advertiser</span>' if ad else ""
-            maps = "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(f"{c['name']} {c['addr']}")
+            maps = (f'<a href="{esc(google_map_url(c["name"], c["addr"]))}" rel="nofollow noopener" target="_blank">'
+                    f'{"Google Maps" if registered is not None else "map"}</a>')
+            if registered is not None:
+                maps += f' · <a href="{esc(naver_map_url(c["name"], c["addr"]))}" rel="nofollow noopener" target="_blank">Naver Map</a>'
             site = (clinic_urls or {}).get(clinics.clinic_id(c)) or clinics.website(c)
             site_link = f' · <a href="{esc(site)}" rel="nofollow noopener" target="_blank">website</a>' if site else ""
-            rows.append(f'<li>{esc(c["name"])}{tag} <span class="meta">{esc(c["type"])} · {esc(c["district"])} · '
-                        f'{c["distance_m"]} m · <a href="{esc(maps)}" rel="nofollow noopener" target="_blank">map</a>'
-                        f'{site_link}</span></li>')
+            reg = (registered or {}).get(clinics.clinic_id(c))
+            reg_tag = f' ({esc(reg["name_en"])}) <span class="reg">Listed in the official registry</span>' if reg else ""
+            rows.append(f'<li>{esc(c["name"])}{reg_tag}{tag} <span class="meta">{esc(c["type"])} · {esc(c["district"])} · '
+                        f'{c["distance_m"]} m · {maps}{site_link}</span>{contact_row_html(reg, contact_urls) if reg else ""}</li>')
         shown = len(stop["clinics"])
         count = (f"all {stop['total']}" if shown == stop["total"] else f"the {shown} closest of {stop['total']}")
         parts.append(f'<details><summary>Near {esc(stop["name"])}: {count} clinics offering dermatology within '
                      f'{stop["radius_m"]} m</summary><ol>{"".join(rows)}</ol></details>')
     fetched = max(s["fetched_at"] for s in stops)
+    contacts_note = (f'"Listed in the official registry" marks clinics in the Korean government\'s '
+                     f'<a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">registry of medical institutions for '
+                     f'international patients</a>; for them we show the booking or contact channels the clinic publishes on its own '
+                     f'website or in the registry, in the same form for every clinic. {CONTACT_NOTE} '
+                     + (f'<a href="{CLINICS_PATH}">All registered clinics by region</a>. ' if public["list"] else "")
+                     ) if registered is not None else ""
     return (f'<section class="box clinics"><h2>Dermatology clinics near this route</h2>'
             f'<p class="meta">Every clinic listed in the Korean government\'s public health-insurance facility data (HIRA) '
             f'with a dermatology department within the radius, sorted by distance only (as of {esc(fetched)}). '
             f'We do not recommend, rank or review clinics; names are shown in Korean as registered. '
             f'Website links are the addresses listed in the same public data, shown for every clinic that has one. '
             f'"Advertiser" marks clinics that pay us for labeled ads — it does not change their place in the list. '
-            f'Check a clinic\'s status on the official registry before booking.</p>{"".join(parts)}</section>')
+            f'{contacts_note}Check a clinic\'s status on the official registry before booking.</p>{"".join(parts)}</section>')
+
+
+BASIS_LABEL = {"dermatology": "dermatology department (HIRA)", "plastic_surgery": "plastic surgery department (HIRA)",
+               "aesthetic": "lists aesthetic treatments on its own website"}
+
+
+def registry_month(as_of: str) -> str:
+    """등록 목록 기준일 "10. 2026" → "October 2026" (형식이 다르면 그대로)."""
+    m = re.fullmatch(r"\s*(\d{1,2})\.\s*(\d{4})\s*", as_of or "")
+    return f"{calendar.month_name[int(m[1])]} {m[2]}" if m and 1 <= int(m[1]) <= 12 else (as_of or "-")
+
+
+def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = None) -> str:
+    """/clinics/ — 등록 외국인환자 유치 기관 중 피부과·성형외과·미용 시술 기관 전부 (2026-11-30, pipeline/clinic_contacts.py).
+    순서는 영문 등록 이름 A–Z 고정, 지역으로 거르기만 한다. 추천·순위·후기·가격·시술로 거르기 없음. 채널 줄은 한국 방문자에게 숨김."""
+    esc = html.escape
+    try:
+        advertisers = list(sponsors.load().values())
+    except sponsors.SponsorError:
+        advertisers = []
+    rows, regions, letters = [], {}, set()
+    for x in data["list"]:
+        r_key, d_key = re.sub(r"[^a-z]", "", x["region"].lower()), re.sub(r"[^a-z]", "", x["district"].lower())
+        regions.setdefault(r_key, x["region"])
+        q = (x["name_ko"], x["addr_ko"]) if x["name_ko"] else (x["name_en"], x["address"])
+        ad = clinics.advertiser({"url": x.get("website", ""), "name": x["name_ko"] or x["name_en"]}, advertisers)
+        where = ", ".join(v for v in (x["district"], x["region"]) if v)
+        letter = x["name_en"][:1].upper() if x["name_en"][:1].isascii() and x["name_en"][:1].isalpha() else "#"
+        letters.add(letter)
+        rows.append(f'<li data-r="{r_key}" data-d="{d_key}" data-dn="{esc(x["district"])}" data-l="{letter}"><strong>{esc(x["name_en"])}</strong>'
+                    + (f' <span lang="ko">{esc(x["name_ko"])}</span>' if x["name_ko"] else "")
+                    + (' <span class="badge">Advertiser</span>' if ad else "")
+                    + f'<br><span class="meta">{esc(x["type"])} · {esc(where)} · {esc("; ".join(BASIS_LABEL[b] for b in x["basis"]))} · '
+                    f'<a href="{esc(naver_map_url(*q))}" rel="nofollow noopener" target="_blank">Naver Map</a> · '
+                    f'<a href="{esc(google_map_url(*q))}" rel="nofollow noopener" target="_blank">Google Maps</a></span>'
+                    + contact_row_html(x, urls) + "</li>")
+    az = "".join(f'<button type="button" data-l="{c}" aria-pressed="false">{"0–9" if c == "#" else c}</button>'
+                 for c in sorted(letters, key=lambda c: (c != "#", c)))
+    options = "".join(f'<option value="{k}">{esc(v)}</option>' for k, v in sorted(regions.items(), key=lambda kv: kv[1].casefold()))
+    title = "Dermatology and Aesthetic Clinics Registered for International Patients"
+    summary = (f"{len(rows)} clinics in Korea's official registry of medical institutions for international patients with a dermatology "
+               f"or plastic surgery department, or aesthetic treatments listed on their own websites. Alphabetical; not a recommendation.")
+    partial = len(rows) < data.get("eligible", 0)  # 검증을 통과한 층만 나오는 동안 "Every" 라고 쓰지 않는다
+    body = f"""<div class="page"><h1>{esc(title)}</h1>
+<p>{"Clinics" if partial else "Every clinic"} in the Korean government's <a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">Medical Korea registry</a>
+of medical institutions for international patients (as of {esc(registry_month(data["as_of"]))}) that {"have" if partial else "has"} a dermatology or plastic surgery
+department in Korea's public health-insurance data (HIRA), or that {"list" if partial else "lists"} at least two aesthetic treatments on {"their" if partial else "its"} own website.
+{f"We add clinics group by group as sample checks of the collected contact links pass: {len(rows)} of {data['eligible']} so far. " if partial else ""}The order is alphabetical by registered English name and never changes for payment. We do not recommend, rank or review clinics.
+"Advertiser" marks clinics that pay us for labeled ads; it changes nothing else.</p>
+<p>Booking and contact links are the ones each clinic publishes on its own official website, or the international desk listed in the
+registry. <strong>{esc(CONTACT_NOTE)}</strong> Check a clinic's registration on the official registry before you go.</p>
+<form class="cfilter" id="cf" hidden><label>Region <select id="cf-r"><option value="">All regions</option>{options}</select></label>
+<label>District <select id="cf-d"><option value="">All districts</option></select></label>
+<div class="az" id="cf-l" role="group" aria-label="First letter"><button type="button" data-l="" aria-pressed="true">All</button>{az}</div></form>
+<ol class="clist" id="cf-list">{"".join(rows)}</ol></div>
+<script>(function(){{var f=document.getElementById("cf"),r=document.getElementById("cf-r"),d=document.getElementById("cf-d"),
+li=[].slice.call(document.querySelectorAll("#cf-list>li"));f.hidden=false;
+function opts(){{var seen={{}},list=[];li.forEach(function(e){{var k=e.getAttribute("data-d");
+if(k&&!seen[k]&&(!r.value||e.getAttribute("data-r")===r.value)){{seen[k]=1;list.push([e.getAttribute("data-dn"),k])}}}});
+list.sort();d.innerHTML='<option value="">All districts</option>';list.forEach(function(x){{var o=document.createElement("option");
+o.value=x[1];o.textContent=x[0];d.appendChild(o)}})}}
+var l="",bs=[].slice.call(document.querySelectorAll("#cf-l button"));
+function show(){{li.forEach(function(e){{e.hidden=!!((r.value&&e.getAttribute("data-r")!==r.value)||(d.value&&e.getAttribute("data-d")!==d.value)||(l&&e.getAttribute("data-l")!==l))}})}}
+bs.forEach(function(b){{b.onclick=function(){{l=b.getAttribute("data-l");bs.forEach(function(x){{x.setAttribute("aria-pressed",x===b?"true":"false")}});show()}}}});
+r.onchange=function(){{opts();show()}};d.onchange=show;opts()}})();</script>{geo_ad_script(cfg)}"""
+    jsonld = [{"@context": "https://schema.org", "@type": "ItemList", "name": title, "numberOfItems": len(rows),
+               "itemListOrder": "https://schema.org/ItemListOrderAscending",
+               "itemListElement": [{"@type": "ListItem", "position": i, "name": x["name_en"]} for i, x in enumerate(data["list"], 1)]}]
+    return page(cfg, f"{title} — {cfg['name']}", body, path=CLINICS_PATH, description=summary, jsonld=jsonld)
 
 
 def route_ads_file() -> Path:
@@ -991,8 +1152,10 @@ def geo_us_script() -> str:
 
 def render_post(cfg: dict, post: dict, tracked_url: str | None = None, registry_url: str | None = None,
                 ad_url: str | None = None, clinic_urls: dict[str, str] | None = None, posts: list[dict] | None = None,
-                pages: dict[str, list[dict]] | None = None, aff_urls: dict[str, str] | None = None) -> str:
-    """posts: 사이트에 게시되는 글 전체 — 주면 글 끝에 관련 글(site_links.related_html), pages: 시술별 목록 페이지."""
+                pages: dict[str, list[dict]] | None = None, aff_urls: dict[str, str] | None = None,
+                contact_urls: dict[str, str] | None = None) -> str:
+    """posts: 사이트에 게시되는 글 전체 — 주면 글 끝에 관련 글(site_links.related_html), pages: 시술별 목록 페이지.
+    contact_urls: 등록 기관 공식 채널의 추적 링크 ("<등록번호>:<채널 종류>" → 주소, cfg clinic_contacts 를 켰을 때만 쓴다)."""
     draft = affiliates.retitled(post["draft"], post.get("aff_names"))
     blog = draft["blog"]
     sponsor = draft.get("sponsor")
@@ -1002,6 +1165,8 @@ def render_post(cfg: dict, post: dict, tracked_url: str | None = None, registry_
     badge = f'<span class="badge">{sponsors.label(sponsor)} · Ad by {esc(sponsor["name_en"])}</span>' if sponsor else ""
     ad_sponsor = route_ad_sponsor(post)
     buy = "" if sponsor else buy_html(draft, aff_urls)
+    clinic_html = (clinic_directory_html(post, clinic_urls, cfg, contact_urls)
+                   if not sponsor and draft.get("content_type") in CLINIC_LIST_AXES else "")
     src_items = "".join(
         f'<li id="src-{i}"><a href="{esc(s["url"])}" rel="noopener" target="_blank">{esc(s["title"])}</a> '
         f'<span class="meta">{esc(hostname(s["url"]))}</span>'
@@ -1035,11 +1200,11 @@ please consult a licensed doctor before any treatment.</div></aside>
 {body_html}
 {buy}
 {registry_box(registry_url) if not sponsor and draft.get("content_type") in REGISTRY_AXES else ""}
-{clinic_directory_html(post, clinic_urls) if not sponsor and draft.get("content_type") in CLINIC_LIST_AXES else ""}
+{clinic_html}
 {route_ad_html(cfg, ad_sponsor, ad_url)}
 {site_links.related_html(post, posts, pages) if posts else ""}
 {"" if sponsor else waitlist_html(cfg, f"/{post['slug']}/")}
-<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section></article></div>{geo_ad_script(cfg) if ad_sponsor else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
+<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section></article></div>{geo_ad_script(cfg) if ad_sponsor or "data-geo-ad" in clinic_html else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
     faq = extract_faq(strip_leading_h1(blog["markdown"]))
     return page(cfg, f"{blog.get('title', '')} | {cfg['name']}", body, path=f"/{post['slug']}/",
                 description=blog.get("meta_description", ""), jsonld=post_jsonld(cfg, post, sources, faq),
@@ -1252,6 +1417,11 @@ def render_llms_txt(cfg: dict, posts: list[dict]) -> str:
         lines += ["", "## Korea treatment search trends",
                   f"- [Monthly ranking, {naver_trends.month_label(trend_editions[0]['month'])}]({base}/{naver_trends.PATH}/): "
                   f"{len(trend_editions[0]['items'])} skin treatments by search interest on NAVER in Korea (relative index, not procedure counts)"]
+    if cfg.get("clinic_contacts") and (listed := len(clinic_contacts.public()["list"])):
+        lines += ["", "## Clinic registry",
+                  f"- [Dermatology and aesthetic clinics registered for international patients]({base}{CLINICS_PATH}): {listed} clinics "
+                  "from Korea's official Medical Korea registry, alphabetical, with the booking or contact channels each clinic "
+                  "publishes itself (not a recommendation)"]
     lines += ["", "## About", f"- [Editorial policy]({base}/about/)",
               f"- [All guides as one Markdown file]({base}/llms-full.txt)"]
     return "\n".join(lines) + "\n"
@@ -1334,14 +1504,14 @@ def render_data(cfg: dict, data: dict) -> str:
     place_rows = "".join(f"<tr><td>{esc(str(a['name']))}</td><td>{a['institutions']:,}</td><td>{a['radius_m']} m</td><td>{esc(a['as_of'])}</td></tr>"
                          for a in data["attractions"])
     places = (f"<h2>Near popular places in Seoul and beyond</h2><p>Institutions with a dermatology department within the radius of each place.</p>"
-              f"<table><thead><tr><th>Place</th><th>Institutions</th><th>Radius</th><th>As of</th></tr></thead><tbody>{place_rows}</tbody></table>") if place_rows else ""
+              f"<div class=\"tscroll\"><table><thead><tr><th>Place</th><th>Institutions</th><th>Radius</th><th>As of</th></tr></thead><tbody>{place_rows}</tbody></table></div>") if place_rows else ""
     notes = importlib.import_module("pipeline.data_notes").published()
     notes_block = ("<h2>Data notes</h2><ul>" + "".join(f'<li><a href="/data/notes/{esc(n["id"])}/">{esc(n["title"])}</a></li>' for n in notes) + "</ul>") if notes else ""
     body = f"""<div class="page"><h1>{esc(title)}</h1><p>{esc(summary)}</p>
 <p><a href="/data/{DATA_CSV}">Download all {len(rows)} regions as CSV</a></p>
 {notes_block}
 <h2>Regions with the most institutions</h2>
-<table><thead><tr><th>Province</th><th>District</th><th>With dermatology department</th><th>"Dermatology" in name</th></tr></thead><tbody>{region_rows}</tbody></table>
+<div class="tscroll"><table><thead><tr><th>Province</th><th>District</th><th>With dermatology department</th><th>"Dermatology" in name</th></tr></thead><tbody>{region_rows}</tbody></table></div>
 {places}
 <h2>How to read these numbers</h2>
 <ul><li><strong>These are not counts of dermatologists or specialist clinics.</strong> The main number counts every institution that lists a dermatology department, including many general clinics.</li>
@@ -1367,7 +1537,7 @@ def render_note(cfg: dict, note: dict) -> str:
     chart = f'<p><img src="/data/notes/{esc(note["id"])}/chart.png" alt="{esc(note["title"])}" style="max-width:100%;height:auto"></p>' if note.get("has_chart") else ""
     text = render_markdown(re.sub(r"<[^>]*>", "", note["markdown"]))
     body = f"""<div class="page"><h1>{esc(note["title"])}</h1>{text}{chart}
-<table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>
+<div class="tscroll"><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>
 <h2>Source and limits</h2>
 <p>Source: <a href="{HIRA_SOURCE}" rel="noopener">Health Insurance Review &amp; Assessment Service (HIRA), hospital information service</a>, Korea Open Government License Type 1. Retrieved {esc(note["as_of"])}, aggregated by {esc(cfg["name"])}.</p>
 <p>The count covers institutions that list a dermatology department. It is not a count of dermatologists or specialist clinics, and it does not rank or recommend any institution.</p>
@@ -1390,6 +1560,8 @@ def render_sitemap(cfg: dict, posts: list[dict]) -> str:
         urls += [(f"/treatments/{site_links.treatment_slug(k)}/", v[0]["date"]) for k, v in pages.items()]
     trend_editions = naver_trends.site_editions(cfg)
     urls += [(naver_trends.edition_path(e, trend_editions[0]), e["fetched_at"]) for e in trend_editions]
+    if cfg.get("clinic_contacts") and clinic_contacts.public()["list"]:
+        urls.append((CLINICS_PATH, ""))
     urls += [(f"/{p['slug']}/", p["date"]) for p in posts]
     items = "".join(f"<url><loc>{base}{u}</loc>" + (f"<lastmod>{d[:10]}</lastmod>" if d else "") + "</url>" for u, d in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{items}</urlset>\n'
@@ -1509,7 +1681,31 @@ def _affiliate_links(post: dict, mapping: dict[str, dict], title: str) -> bool:
     return changed
 
 
-def tracked_links(posts: list[dict]) -> dict[str, dict]:
+def _contact_links(mapping: dict[str, dict]) -> bool:
+    """등록 기관 공식 채널마다 추적 링크 (https 만 — tel·mailto 는 바로). 채널 종류·지역만 남기고 병원 이름은 넣지 않는다
+    (병원별 영업 자료 clinic_clicks 에 들어가지 않는다 — 기획서 docs/clinic-contact-links-plan.md 2장 4).
+    채널 주소가 바뀌면 새 링크를 만든다."""
+    changed, made = False, 0
+    for x in clinic_contacts.public()["list"]:
+        for c in x["channels"]:
+            key = f"{CONTACT_KEY}:{x['no']}:{c['type']}"
+            if not c["url"].startswith("https://") or (mapping.get(key) or {}).get("target") == c["url"]:
+                continue
+            if made >= CONTACT_LINKS_PER_BUILD:
+                return changed
+            try:
+                link = tracker.add_link(None, c["url"], f"contact: {c['type']} · {x['region']}"[:120])
+            except tracker.TrackerError as e:
+                log.warning("등록 기관 채널 추적 링크 생성 실패 (바로 연결): %s", e)
+                return changed
+            mapping[key] = {"url": f"{link['url']}?s=blog", "code": link["code"], "kind": "clinic_contact", "target": c["url"],
+                            "channel": c["type"], "role": c["role"], "region": x["region"], "placement": "clinic_contact"}
+            made += 1
+            changed = True
+    return changed
+
+
+def tracked_links(posts: list[dict], cfg: dict | None = None) -> dict[str, dict]:
     """글별 추적 링크 (?s=blog): 스폰서 글 → 병원 공식 사이트, 중립 시술·여행 글 → 등록기관 목록 (글마다 따로 세서
     어떤 글·시술이 병원 찾기로 이어졌는지 본다). 추적기 미설정이면 기존 목록만 — 링크는 원래 주소로 나간다."""
     mapping = load_tracked_links()
@@ -1543,6 +1739,8 @@ def tracked_links(posts: list[dict]) -> dict[str, dict]:
         link = tracker.add_link(sponsor_id, target, label[:120])
         mapping[key] = {"url": f"{link['url']}?s=blog", "code": link["code"], **link_meta(p, kind)}
         changed = True
+    if (cfg or config()).get("clinic_contacts"):
+        changed |= _contact_links(mapping)
     if changed:
         save_json(content_dir() / "site" / "tracked_links.json", mapping)
     return mapping
@@ -1555,7 +1753,8 @@ def build(out: Path | None = None) -> dict:
     out = out or dist_dir()
     posts = collect_posts()
     changed = track_modified(posts)
-    links = tracked_links(posts)
+    links = tracked_links(posts, cfg)
+    contact_urls = {k[len(CONTACT_KEY) + 1:]: v["url"] for k, v in links.items() if k.startswith(CONTACT_KEY + ":")}
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -1604,7 +1803,8 @@ def build(out: Path | None = None) -> dict:
         aff_prefix = affiliates.link_key(p["draft"]["id"], "")
         p["aff_urls"] = {k[len(aff_prefix):]: v.get("url") or "" for k, v in links.items() if k.startswith(aff_prefix)}
         p["aff_names"] = {k[len(aff_prefix):]: v.get("product_name") for k, v in links.items() if k.startswith(aff_prefix) and not v.get("gone")}
-        write(f"{p['slug']}/index.html", render_post(cfg, p, own, registry, ad_url, clinic_urls, posts=posts, pages=pages, aff_urls=p["aff_urls"]))
+        write(f"{p['slug']}/index.html", render_post(cfg, p, own, registry, ad_url, clinic_urls, posts=posts, pages=pages,
+                                                     aff_urls=p["aff_urls"], contact_urls=contact_urls))
     write("index.html", render_index(cfg, posts))
     write("about/index.html", render_about(cfg, posts))
     write("privacy/index.html", render_privacy(cfg))
@@ -1615,6 +1815,8 @@ def build(out: Path | None = None) -> dict:
     for e in trend_editions:  # 최신 달 = /trends/, 지난 달 = /trends/<달>/
         rel = naver_trends.edition_path(e, trend_editions[0]).strip("/")
         write(f"{rel}/index.html", naver_trends.render(cfg, e, posts, pages, trend_editions))
+    if cfg.get("clinic_contacts") and (registered := clinic_contacts.public())["list"]:  # 등록 기관 지역 찾기 (2026-11-30)
+        write("clinics/index.html", render_clinics_page(cfg, registered, contact_urls))
     if waitlist_cfg(cfg):  # 대기 명단 안내·완료 페이지 (검색 제외, sitemap 에 넣지 않음)
         write("waitlist/index.html", render_waitlist(cfg))
         write("waitlist/thanks/index.html", render_waitlist(cfg, thanks=True))
@@ -1702,9 +1904,13 @@ def deploy() -> str:
     pinged = indexnow(cfg, [f"{base}/{s}/" for s in ping] + ([f"{base}/"] if ping else []))
     save_json(state_file(), {"hash": result["hash"], "slugs": result["slugs"], "deployed_at": datetime.now(timezone.utc).isoformat(),
                              "indexnow": bool(state.get("indexnow") or pinged)})
+    changed_posts = [s for s in result["changed"] if s not in new]
+    if not (new or changed_posts):   # 글이 그대로면 알리지 않는다 (2026-12-08) — 배포는 하되 하루 몇 번씩 가던 빈 알림을 없앤다
+        log.info("배포 완료 (글 변화 없음): 글 %d개", result["posts"])
+        return ""
     lines = [f"🌐 블로그 업데이트: 글 {result['posts']}개 (스폰서 {result['sponsored']})"]
     lines += [f"- 새 글: {base}/{s}/" for s in new]
-    lines += [f"- 수정: {base}/{s}/" for s in result["changed"] if s not in new]
+    lines += [f"- 수정: {base}/{s}/" for s in changed_posts]
     return "\n".join(lines + ([pinged] if pinged else []))
 
 

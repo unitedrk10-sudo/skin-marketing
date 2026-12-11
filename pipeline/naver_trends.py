@@ -345,14 +345,16 @@ def render(cfg: dict, data: dict, posts: list[dict], pages: dict[str, list[dict]
 
     def guides(item: dict) -> str:
         links = [f'<a href="/{p["slug"]}/">{esc(p["draft"]["blog"].get("title", ""))}</a>' for p in item_posts(item, posts)[:GUIDE_LINKS]]
+        # 제목이 여러 줄로 감겨도 글 경계가 보이게 2편 이상이면 번호 (2026-11-21), 전체 목록 링크는 번호 밖
+        out = ("<ol class=\"rg\">" + "".join(f"<li>{a}</li>" for a in links) + "</ol>") if len(links) > 1 else "".join(links)
         if item["procedure"] in pages:
-            links.append(f'<a href="/treatments/{site_links.treatment_slug(item["procedure"])}/">All {esc(site_links.short_name(item["procedure"]))} guides</a>')
-        return "<br>".join(links) or '<span class="meta">No guide yet</span>'
+            out += f'<a class="all" href="/treatments/{site_links.treatment_slug(item["procedure"])}/">All {esc(site_links.short_name(item["procedure"]))} guides →</a>'
+        return out or '<span class="meta">No guide yet</span>'
 
     rows = "".join(
         f'<tr><td class="num">{it["rank"]}</td><td><strong>{esc(it["name"])}</strong><br><span class="meta" lang="ko">{esc(", ".join(it["search"]))}</span></td>'
-        f'<td class="num">{index_text(it["index"])}</td><td class="num">{rank_move(it)} <span class="meta">{pct_text(it.get("change"))}</span></td>'
-        f'<td>{sparkline(it["values"])}</td><td class="tg">{guides(it)}</td></tr>' for it in data["items"])
+        f'<td class="num"><span class="ml">Index </span>{index_text(it["index"])}</td><td class="num"><span class="ml">vs {esc(prev)}: </span>{rank_move(it)} <span class="meta">{pct_text(it.get("change"))}</span></td>'
+        f'<td>{sparkline(it["values"])}</td><td class="tg"><span class="ml">Related: </span>{guides(it)}</td></tr>' for it in data["items"])
     top3 = "; ".join(f"{it['name']} at {index_text(it['index'])}" for it in data["items"][:3])
     up, down = movers(data)
     moves = [f"<li>Most searched in {esc(label)}: {esc(top3)}.</li>"]
@@ -365,12 +367,12 @@ def render(cfg: dict, data: dict, posts: list[dict], pages: dict[str, list[dict]
         f'<li><a href="{edition_path(e, newest)}">{esc(month_label(e["month"]))}</a></li>' for e in older) + "</ul>") if older else ""
     title = f"Korea Skin Treatment Search Trends — {label}"
     summary = (f"Which skin treatments people in Korea searched for most in {label}: a monthly ranking of {n} treatments by "
-               f"search interest on NAVER, with links to our sourced guides.")
+               f"search interest on NAVER, with links to related guides.")
     body = f"""<div class="page trends"><p class="kicker">Monthly data · {esc(label)}</p><h1>What Korea is searching for: skin treatments</h1>
 <p>{esc(summary)} The leading treatment is set to 100 and the rest are shown relative to it.</p>
 <ul>{"".join(moves)}</ul>
 <div class="tscroll"><table><thead><tr><th>#</th><th>Treatment <span class="meta">(Korean search terms)</span></th><th>Index</th>
-<th>vs {esc(prev)}</th><th>12 months</th><th>Our guides</th></tr></thead><tbody>{rows}</tbody></table></div>
+<th>vs {esc(prev)}</th><th>12 months</th><th>Related guides</th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="meta">Index: search interest in {esc(label)}, most-searched treatment = 100. "vs {esc(prev)}": change in rank, then change in
 that treatment's own search interest. The 12-month line shows each treatment's own shape and is not comparable between rows.</p>
 <h2>How to read this</h2>
@@ -384,13 +386,17 @@ that treatment's own search interest. The 12-month line shows each treatment's o
 genders. The API returns relative values, not search counts, and compares five topics at a time, so one topic is included in every request and used
 to put all {n} on a single scale. Rankings cover only the {n} treatments on this list; it is not a ranking of every treatment in Korea.
 Data for {esc(label)} retrieved {esc(data["fetched_at"][:10])}.</p>
-<p class="meta">Source: <a href="{SOURCE_URL}" rel="noopener">NAVER DataLab</a> search trend data, processed by {esc(cfg["name"])}. NAVER is a
-trademark of NAVER Corp. {esc(cfg["name"])} is not affiliated with NAVER.</p>
+<p class="meta" id="terms">Source: <a href="{SOURCE_URL}" rel="noopener">NAVER DataLab</a> search trend data, processed by {esc(cfg["name"])}. NAVER is a
+trademark of NAVER Corp. {esc(cfg["name"])} is not affiliated with NAVER. You may quote the rankings and index figures on this page with credit to
+{esc(cfg["name"])} and NAVER DataLab; we do not publish or redistribute the underlying NAVER data.</p>
 {archive}</div>"""
     base = base_url(cfg)
     jsonld = [{"@context": "https://schema.org", "@type": "Dataset", "name": title, "description": summary, "url": f"{base}{path}",
                "temporalCoverage": data["month"], "dateModified": data["fetched_at"][:10], "spatialCoverage": "South Korea",
                "isBasedOn": SOURCE_URL, "measurementTechnique": "Relative search interest on NAVER (most-searched treatment = 100)",
+               # 구조화된 데이터 Dataset 의 권장 항목 (2026-12-08 구글 콘솔 "license 입력란이 누락되었습니다").
+               # 네이버에서 받은 수치라 CC 라이선스를 붙이지 않고, 쓸 수 있는 범위를 적은 페이지 안 문단을 가리킨다
+               "license": f"{base}{path}#terms",
                "creator": {"@type": "Organization", "name": cfg["name"], "url": f"{base}/"}}]
     return page(cfg, f"{title} | {cfg['name']}", body, path=path, description=summary, jsonld=jsonld)
 
