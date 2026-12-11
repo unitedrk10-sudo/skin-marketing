@@ -275,12 +275,9 @@ def draft_messages(stage: str = "drafts") -> list[str]:
 
 
 def _draft_summary(path: Path, draft: dict, review: dict | None) -> list[str]:
-    """번호 줄 아래에 붙는 요약: 블로그 구성 · 걸린 항목 · 대본 전문."""
-    blog = draft.get("blog") or {}
-    sections = re.findall(r"(?m)^##\s+(.+)$", blog.get("markdown", ""))
-    out = [f"   📝 블로그: {blog.get('title', '')}" + (f" — {blog['meta_description']}" if blog.get("meta_description") else "")]
-    if sections:
-        out.append("      " + " · ".join(s.strip() for s in sections[:8]))
+    """번호 줄 아래: 걸린 항목만 (2026-12-10 운영자 요청 — 전문은 첨부로 가므로 제목·구성 요약은 넣지 않고,
+    문제가 있을 때만 그 부분을 앞에 적는다)."""
+    out: list[str] = []
     issues = _issues(review)
     for f in issues[:MAX_ISSUES]:
         out.append(f"   {ISSUE_ICON[f['severity']]} {f['message'][:140]}")

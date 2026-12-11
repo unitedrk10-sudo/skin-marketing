@@ -426,12 +426,12 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
         reminder = importlib.import_module("pipeline.site").publish_reminder()  # 게시일(site.yaml 게시 요일)에 올라갈 글이 없으면
         exp = importlib.import_module("pipeline.experiment")  # 숏폼 화면 소스 실험: 그날 안내·영상이 들어오면 편집
         experiments = "\n\n".join(m for m in (exp.daily_message(), exp.poll_message()) if m)
-        ahead = "" if auth_down else "\n".join(importlib.import_module("pipeline.figures").ensure_upcoming()  # 게시 예정 글: 블로그 그림 먼저
-                          + (importlib.import_module("pipeline.shorts").make_ready()  # 다 찬 주: 숏폼 대본
-                             if (load_yaml("channels.yaml").get("shorts_scripts") or {}).get("enabled", True) else []))
+        # 그림은 초안 검수 때만 만들어 검수 메시지에 같이 보낸다 (2026-12-10 운영자 요청 — 게시 전 별도
+        # 그림 승인 요청은 없앴다). 여기서는 다 찬 주의 숏폼 대본만 미리 만든다.
+        ahead = "" if auth_down else "\n".join(importlib.import_module("pipeline.shorts").make_ready()
+                                               if (load_yaml("channels.yaml").get("shorts_scripts") or {}).get("enabled", True) else [])
         if ahead:  # 2026-10-22 사람 요청: 텔레그램 보고는 잠시 멈춤 — 만들기만 하고 로그에 남긴다
             log.info("미리 만들기: %s", ahead.replace("\n", " | "))
-        figure_ask = importlib.import_module("pipeline.figures").ask_message()  # 게시 전 그림 승인 요청 (2026-11-01)
         try:
             reddit_candidates = "" if auth_down else importlib.import_module("pipeline.reddit").weekly_message()  # 주 1회 후보 (전체 정지 중에는 안 찾음)
         except Exception as e:  # noqa: BLE001
@@ -440,7 +440,7 @@ def run(review_runner=None, sender=None) -> tuple[str, list[str]]:
         if reddit_candidates and reddit_target():  # Reddit 전용 방이 있으면 그쪽으로 따로 (못 보내면 기본 방 메시지에 붙인다)
             if hermes_send(reddit_candidates, target=reddit_target()):
                 reddit_candidates = ""
-        for part in (reminder, daily, figure_ask, experiments, reddit_candidates):
+        for part in (reminder, daily, experiments, reddit_candidates):
             if part:
                 message = (message + "\n\n" if message else "") + part
     except Exception as e:  # noqa: BLE001 — SNS 글 실패가 워커 전체를 멈추지 않게
