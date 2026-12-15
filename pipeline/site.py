@@ -1911,7 +1911,9 @@ def deploy() -> str:
     lines = [f"🌐 블로그 업데이트: 글 {result['posts']}개 (스폰서 {result['sponsored']})"]
     lines += [f"- 새 글: {base}/{s}/" for s in new]
     lines += [f"- 수정: {base}/{s}/" for s in changed_posts]
-    return "\n".join(lines + ([pinged] if pinged else []))
+    message = "\n".join(lines + ([pinged] if pinged else []))
+    log.info("배포 완료: %s", message.replace("\n", " | "))  # 텔레그램으로만 가던 성공 내역도 site.log 에 남긴다
+    return message
 
 
 def main(argv: list[str] | None = None) -> int:
