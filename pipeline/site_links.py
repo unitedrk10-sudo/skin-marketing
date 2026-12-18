@@ -210,7 +210,7 @@ def render_treatment(cfg: dict, key: str, posts: list[dict]) -> str:
             f'<div class="wrap"><header class="art-hd"><p class="kicker">Treatment guides</p><h1>{esc(name)}</h1>'
             f'<p class="sub">Every {esc(cfg["name"])} guide that covers {esc(short_name(key))}, newest first — what it is, then how to fit it '
             f'around a trip to Korea. General information, not medical advice.</p></header>'
-            f'{sec("Treatment guides", guides)}{sec("Treatment × travel", trips)}</div>')
+            f'{sec("Treatment guides", guides)}{sec("Glowcation", trips)}</div>')
     return page(cfg, f"{name} in Korea — guides | {cfg['name']}", body, path=f"/treatments/{treatment_slug(key)}/",
                 description=f"Sourced guides on {short_name(key)} in Korea for international visitors: how it works, "
                             f"recovery, and planning it around a Seoul trip.")
