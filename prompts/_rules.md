@@ -32,6 +32,7 @@ Place guides and routes (travel_guide, procedure_travel):
 - Food and cafes are welcome: dishes, desserts, food markets, cafe streets and current food trends. Name an individual restaurant, cafe or shop only as an unpaid editorial example that an independent source (news, official tourism site, food guide) reports on, and cite it. No "best"/rankings, no booking, delivery or affiliate links, no coupons or discount language, and never include a business that paid us or gave free food, drinks or products.
 - Any food or drink advice tied to recovery (alcohol, spicy food, hot soups, saunas) must be sourced and hedged; do not invent diet rules.
 - Keep the link to the topic of skin treatments practical (sun, heat, crowds, walking, when a place fits into a treatment trip), never as an invitation to a specific clinic.
+- In procedure_travel posts, call the trip a "glowcation" in the body once or twice, where it reads naturally, e.g. when the route starts: "Today's glowcation course: …". Not in the title or meta description, not in every heading, and never as a promise of results (no "you'll leave glowing"; the word names the kind of trip, not what the treatment does).
 
 Skincare and cosmetic products (Korean Cosmetics Act §13):
 - Describe products as cosmetics. Never say a cosmetic treats, heals, cures, repairs wounds or scars, regenerates cells, or works like a procedure or medicine ("like Botox in a jar", "medical-grade", "prescription-strength").
