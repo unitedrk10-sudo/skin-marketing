@@ -72,6 +72,7 @@ CHECK_UNTIL = date(2027, 6, 7)
 TYPE_ORDER = ["naver_booking", "site_booking", "kakao", "whatsapp", "line", "site_form", "instagram", "wechat", "tel", "email"]
 ROLE_ORDER = {"booking": 0, "consult": 1, "sns": 2, "phone": 3}
 MESSENGERS = {"kakao", "whatsapp", "line"}
+OWNER_LISTED = {"registry", "naver"}   # 병원이 등록 목록·네이버 업체 정보에 직접 올린 링크
 
 # 계정 단위 주소인 플랫폼 — 도메인이 아니라 계정(첫 경로)으로 구별한다. 홈페이지가 이것뿐이면 blog_only
 ACCOUNT_HOSTS = {"blog.naver.com", "instagram.com", "facebook.com", "youtube.com", "linktr.ee", "x.com", "twitter.com", "litt.ly"}
@@ -938,7 +939,21 @@ def website_for(entry: dict) -> str:
     hira = entry.get("hira") or {}
     if entry["match"]["status"] != "certain":
         return ""
-    return clinics.website(hira) if hira.get("url") else (entry.get("naver") or {}).get("url", "")
+    if hira.get("url"):
+        return clinics.website(hira)
+    nv = (entry.get("naver") or {}).get("url", "")
+    return "" if classify(nv) else nv   # 네이버에 올린 링크가 카카오·인스타 등이면 채널로 쓴다 (_naver_channels)
+
+
+def _naver_channels(entry: dict) -> list[dict]:
+    """네이버 지역 검색이 준 업체 링크가 앱 대화·SNS 주소면 그 병원이 네이버에 직접 올린 공식 채널이다 (2026-12-18)."""
+    if c := classify((entry.get("naver") or {}).get("url", "")):
+        return [{"type": c[0], "url": c[1], "role": _role(c[0], ""), "found_on": "naver_local", "how": "naver", "context": ""}]
+    return []
+
+
+def _has_app(channels: list[dict]) -> bool:
+    return any(c["role"] in ("booking", "consult") for c in channels)
 
 
 # ---------------- 네이버 지역 검색으로 홈페이지 찾기 (2026-12-08) ----------------
@@ -970,30 +985,34 @@ def _bare_name(name: str) -> str:
 
 
 def naver_site(hira: dict) -> str:
-    """네이버 지역 검색 결과 중 이름(의원·병원 뗀 앞부분이 한쪽을 품음)과 도로명 주소(도로·건물번호)가 둘 다 맞는 업체의 홈페이지."""
+    """네이버 지역 검색 결과 중 이름(의원·병원 뗀 앞부분이 한쪽을 품음)과 도로명 주소(도로·건물번호)가 둘 다 맞는 업체가
+    올린 링크 — 홈페이지, 없으면 카카오·인스타그램·LINE 같은 채널 주소."""
     key = address_key_ko(hira.get("addr", ""), hira.get("sido", ""))
     name = _bare_name(hira.get("name", ""))
     if not key or len(name) < 2:
         return ""
+    links = []
     for it in _naver_search(" ".join([hira["name"], *hira.get("district", "").split()[:1]])):
         title = _bare_name(re.sub(r"<[^>]+>", "", html.unescape(it.get("title", ""))))
         link = (it.get("link") or "").strip()
         if (len(title) >= 2 and (title.startswith(name) or name.startswith(title))
                 and address_key_ko(it.get("roadAddress", ""), hira.get("sido", "")) == key
-                and link.startswith(("http://", "https://")) and not classify(link) and not host_of(link).endswith(NAVER_PLACE_HOSTS)):
-            return link
-    return ""
+                and link.startswith(("http://", "https://")) and not host_of(link).endswith(NAVER_PLACE_HOSTS)):
+            links.append(link)
+    return next((u for u in links if not classify(u)), links[0] if links else "")   # 홈페이지 먼저, 없으면 카카오·인스타 등
 
 
 def naver_sites(limit: int | None = None) -> dict:
-    """홈페이지를 모르는 매칭 확실 기관만 네이버 지역 검색 (30일에 한 번). 새로 찾으면 checked_at 을 지워 다음 collect 가 읽게 한다."""
+    """매칭 확실 기관 중 홈페이지를 모르거나, 아는 사이트에서 예약·상담 채널을 못 찾은 곳만 네이버 지역 검색 (30일에 한 번).
+    새로 찾으면 checked_at 을 지워 다음 collect 가 읽게 한다."""
     if not naver_configured():
         raise ContactError("NAVER_CLIENT_ID·NAVER_CLIENT_SECRET 이 없습니다 (NAVER API HUB 애플리케이션 — 지역 검색 선택)")
     entries = load_entries()
     now = datetime.now(timezone.utc)
     todo = [no for no, e in entries.items()
             if e["match"]["status"] == "certain" and e.get("hira") and not SKIP_TYPES.search(e["registry"]["type"])
-            and not website_for({**e, "naver": None}) and _stale(e.get("naver") or {}, now)]
+            and (not website_for({**e, "naver": None}) or not _has_app((e.get("site") or {}).get("channels", [])))
+            and _stale(e.get("naver") or {}, now)]
     done = Counter()
     for n, no in enumerate(todo[:limit] if limit else todo, 1):
         e = entries[no]
@@ -1052,9 +1071,16 @@ def collect(limit: int | None = None, force: bool = False, workers: int = WORKER
 
     def work(no: str) -> dict:
         url = website_for(entries[no])
-        if not url:
-            return {"url": "", "status": "no_site", "flags": [], "channels": [], "procedures": {}, "pages": []}
-        return collect_site(url, terms)
+        site = collect_site(url, terms) if url else {"url": "", "status": "no_site", "flags": [], "channels": [], "procedures": {}, "pages": []}
+        nv = (entries[no].get("naver") or {}).get("url", "")
+        if nv and not classify(nv) and site_key(nv) != site_key(site.get("final_url") or url) and not _has_app(site["channels"]):
+            extra = collect_site(nv, terms)   # 공공데이터의 옛 주소 대신 네이버에 올린 새 홈페이지에 채널이 있는 곳
+            if extra["status"] == "ok":
+                seen = {c["url"] for c in site["channels"]}
+                site["channels"] += [{**c, "via": "naver"} for c in extra["channels"] if c["url"] not in seen]
+                site["procedures"] = {**extra["procedures"], **site["procedures"]}
+                site["naver_url"] = nv
+        return site
 
     net_fail = 0
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -1075,7 +1101,7 @@ def collect(limit: int | None = None, force: bool = False, workers: int = WORKER
                 raise ContactError(f"연결 실패가 {NET_DOWN}번 연달아 났습니다 — 회선을 확인하고 다시 실행하면 이어서 모읍니다 "
                                    f"(이번 실행: {dict(done)})")
             e = entries[no]
-            own = _registry_channels(e["registry"])
+            own = _registry_channels(e["registry"]) + _naver_channels(e)
             site["channels"] = own + [c for c in site["channels"] if c["url"] not in {x["url"] for x in own}]
             e["site"] = site
             if site["status"] != "site_down":
@@ -1153,12 +1179,12 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
 
     me = (e.get("hira") or {}).get("id") if m["status"] == "certain" else None
     found = (site or {}).get("channels", [])
-    many = {t for t in ("naver_booking", "kakao") if len({c["url"] for c in found if c["type"] == t and c.get("how") != "registry"}) > 1}
+    many = {t for t in ("naver_booking", "kakao") if len({c["url"] for c in found if c["type"] == t and c.get("how") not in OWNER_LISTED}) > 1}
     channels = []
     for c in found:
         if c["type"] in many:
             continue
-        if "blog_only" in flags and c["role"] == "sns" and c.get("how") != "registry":
+        if "blog_only" in flags and c["role"] == "sns" and c.get("how") not in OWNER_LISTED:
             continue  # 유튜브·블로그가 홈페이지인 곳의 인스타는 원장 개인 계정인 경우가 있었다 (2026-12-08 표본) — 앱 채널만 쓴다
         if c["type"] in ("site_booking", "site_form") and NOT_CONTACT.search(
                 urllib.parse.unquote(urllib.parse.urlparse(c["url"]).path) + " " + c.get("context", "")):
@@ -1195,6 +1221,8 @@ def derive(no: str, e: dict, users: dict[str, set], hashes: set[str], entries: d
     seen: set[str] = set()
     shown = [c for c in sorted(shown, key=lambda c: (ROLE_ORDER[c["role"]], TYPE_ORDER.index(c["type"])))
              if not (c["type"] in seen or seen.add(c["type"]))]
+    if any(c.get("how") == "naver" or c.get("via") == "naver" for c in shown):
+        flags.add("naver_channel")
     blocked = "shared_number" in flags and "chain" not in flags
     d = {"basis": basis, "flags": sorted(flags), "channels": shown, "blocked": blocked, "included": bool(basis)}
     d["stratum"] = stratum(d)
@@ -1210,6 +1238,8 @@ def stratum(d: dict) -> str | None:
             return "match_weak"
         return "aesthetic_weak" if "aesthetic_weak" in flags else None
     roles = {c["role"] for c in d["channels"]}
+    if "naver_channel" in flags:
+        return "naver_channel"  # 네이버에 올린 채널·새 홈페이지에서 찾은 채널 — 새 출처라 다른 층보다 먼저 따로 검증 (2026-12-18)
     if "match_ko" in flags:
         return "match_ko"   # 한글 명단 이름으로 정한 매칭 — 채널 종류와 상관없이 매칭부터 따로 검증
     if "match_name" in flags:
@@ -1239,6 +1269,7 @@ CHECKS = {  # 층마다 사람이 확인할 것 (기획서 6장)
     "match_ko": "한글 등록 명단 이름으로 고른 심평원 기관(한글 이름)이 그 영문 등록 기관과 같은 곳인가 (사이트·주소·전화) + 채널이 그 병원 것인가",
     "match_name": "근거 하나(주소·전화)뿐인 매칭을 영문·한글 이름이 같은 소리라서 확실로 본 곳 — 같은 건물의 다른 병원이 아닌가 (사이트 상호·주소) + 채널이 그 병원 것인가",
     "naver_site": "네이버 지역 검색으로 찾은 홈페이지가 그 병원(이름·주소·전화) 공식 사이트이고 채널이 그 병원 것인가",
+    "naver_channel": "네이버 지역 검색이 준 카카오·인스타·LINE 주소, 또는 네이버에 올린 다른 홈페이지에서 찾은 채널이 그 병원 것인가",
     "ambiguous_site": "넘어간 사이트·외국어 페이지·블로그가 그 병원 공식 채널인가",
     "aesthetic": "그 기관이 실제로 미용 시술을 하는가 (근거 용어가 자기 진료 안내에 있나)",
     "aesthetic_weak": "실제 미용 기관인데 빠졌는가 (누락률 추정)",
@@ -1373,6 +1404,12 @@ def _visible(no: str, d: dict, state: dict) -> bool:
             and not (bad is not None and bad == [c["url"] for c in d["channels"]]))
 
 
+def _without_naver(e: dict) -> dict:
+    site = e.get("site") or {}
+    keep = [c for c in site.get("channels", []) if c.get("how") != "naver" and c.get("via") != "naver"]
+    return {**e, "naver": None, "site": {**site, "channels": keep} if site else site}
+
+
 def public() -> dict:
     """검증을 통과한 기관만: {"by_hira": {심평원 id: 기관}, "list": [기관 (영문 이름 A–Z)], "as_of": 기준}.
     파일이 바뀌지 않았으면 다시 계산하지 않는다 (빌드 한 번에 글마다 부른다)."""
@@ -1383,6 +1420,11 @@ def public() -> dict:
     entries = load_entries()
     derived = annotate(entries) if entries else {}
     state = verify_state()
+    held = {no for no, d in derived.items() if d["stratum"] == "naver_channel"}
+    if held and not (state["strata"].get("naver_channel") or {}).get("pass"):
+        # 네이버에서 찾은 채널은 검증 전 — 그 채널만 빼고 전에 보이던 대로 판정한다 (기관을 통째로 숨기지 않게)
+        again = annotate({**entries, **{no: _without_naver(entries[no]) for no in held}})
+        derived.update({no: again[no] for no in held})
     out = []
     for no, d in derived.items():
         if not _visible(no, d, state):

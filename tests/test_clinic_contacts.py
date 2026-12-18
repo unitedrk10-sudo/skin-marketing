@@ -446,6 +446,36 @@ def test_naver_local_search_finds_homepage_only_on_same_name_and_address(cdir, m
     saved["site"] = {"url": "https://garam.example", "status": "ok", "flags": [], "procedures": {},
                      "channels": [{"type": "kakao", "url": "https://pf.kakao.com/_g", "role": "consult", "found_on": "x", "how": "link"}]}
     assert cc.annotate({"M-001": saved}, hashes=set())["M-001"]["stratum"] == "naver_site"   # 따로 검증
+    only_ig = [it for it in items if "instagram" in it["link"]]
+    monkeypatch.setattr(cc, "_naver_search", lambda q: only_ig)
+    assert cc.naver_site(hira) == "https://www.instagram.com/garam/"               # 홈페이지가 없으면 채널 링크
+
+
+def test_naver_listed_channel_and_newer_homepage_are_collected(cdir, monkeypatch):
+    # A: 네이버에 올린 링크가 카카오 채널 → 사이트로 읽지 않고 채널로
+    a = _entry("M-001", "Alpha", site="")
+    a["hira"]["url"] = ""
+    a["naver"] = {"url": "https://pf.kakao.com/_alpha", "checked_at": "2026-12-18T00:00:00+00:00"}
+    # B: 공공데이터의 옛 사이트엔 채널이 없고, 네이버에 올린 새 홈페이지에 LINE 이 있다
+    b = _entry("M-002", "Beta", site="https://old.example")
+    b["naver"] = {"url": "https://new.example", "checked_at": "2026-12-18T00:00:00+00:00"}
+    for e in (a, b):
+        e.pop("checked_at")
+    _save({"M-001": a, "M-002": b})
+    common.save_json(cc.hira_file(), {"rows": {}})
+    monkeypatch.setattr(cc, "rebuild", lambda *x, **k: cc.load_entries())
+    pages = {"https://old.example": "<html><body>Old clinic</body></html>",
+             "https://new.example": '<html><body><a href="https://lin.ee/beta">LINE 상담</a></body></html>'}
+    asked = []
+    cc.set_fetcher(lambda url: asked.append(url) or (200, url, pages.get(url.rstrip("/"), "")))
+    monkeypatch.setattr(cc, "_robots", lambda url: type("R", (), {"can_fetch": lambda *a: True})())
+    cc.collect(workers=1)
+    assert cc.website_for(cc.load_entries()["M-001"]) == "" and not any("kakao" in u for u in asked)
+    d = cc.annotate(cc.load_entries(), hashes=set())
+    assert [c["url"] for c in d["M-001"]["channels"]] == ["https://pf.kakao.com/_alpha"]
+    assert [c["url"] for c in d["M-002"]["channels"]] == ["https://lin.ee/beta"]
+    assert d["M-001"]["stratum"] == d["M-002"]["stratum"] == "naver_channel"       # 새 출처는 따로 검증 전까지 숨김
+    assert cc.public()["list"] == []
 
 
 def test_wilson_upper_bound():
@@ -676,3 +706,20 @@ def test_check_period_ends_with_one_summary(cdir):
 def test_registry_head_reads_list_date_and_last_page(cdir):
     cc.set_fetcher(lambda url: (200, url, reg_page([reg_item(1, "A")], last=736)))
     assert cc.registry_head() == ("10. 2026", 736)
+
+
+def test_naver_channels_wait_for_verification_without_hiding_the_clinic(cdir):
+    e = _entry("M-001", "Alpha", [("instagram", "https://www.instagram.com/alpha/", "sns")])
+    e["site"]["channels"].append({"type": "kakao", "url": "https://pf.kakao.com/_a", "role": "consult",
+                                  "found_on": "naver_local", "how": "naver", "context": ""})
+    _save({"M-001": e})
+    assert cc.annotate(cc.load_entries(), hashes=set())["M-001"]["stratum"] == "naver_channel"
+    path = cc.sample(seed=1, strata={"sns_only"})                    # 네이버 채널을 빼면 원래 층 (sns_only) — 이미 통과
+    common.save_json(path, {**common.load_json(path), "items": {"M-001": {
+        "stratum": "sns_only", "census": True, "result": "ok", "note": "", "snapshot": {"channels": []}}}})
+    cc._cache.clear()
+    assert [c["type"] for c in cc.public()["list"][0]["channels"]] == ["instagram"]   # 검증 전: 전처럼 보이고 카카오는 아직
+    cc.sample(seed=1, strata={"naver_channel"})
+    cc.mark("M-001", "ok")
+    cc._cache.clear()
+    assert [c["type"] for c in cc.public()["list"][0]["channels"]] == ["kakao"]        # 검증 뒤: 상담 채널이 앞

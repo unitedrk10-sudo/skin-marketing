@@ -2097,7 +2097,7 @@ def test_route_list_registry_channels_only_when_switched_on(env, tmp_path, monke
          "lat": 0, "lng": 0, "distance_m": 150}])
     post = _travel_post(env)
     monkeypatch.setattr(contacts_mod, "public", lambda: _public(_registered()))
-    cfg = {**common.load_yaml("site.yaml"), "domain": ""}
+    cfg = {**common.load_yaml("site.yaml"), "domain": "", "clinic_contacts": False}
     off = site_mod.render_post(cfg, post)                                  # 기본(꺼짐): 지금 화면 그대로
     assert "Listed in the official registry" not in off and "Naver Map" not in off and "data-geo-ad" not in off
     assert "/cdn-cgi/trace" not in off and ">map</a>" in off
