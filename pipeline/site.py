@@ -1213,7 +1213,7 @@ please consult a licensed doctor before any treatment.</div></aside>
 
 CATEGORY_LABELS = {
     "procedure": "Procedures", "price_guide": "Prices", "how_to": "How-to", "trend": "Trends",
-    "review_curation": "What visitors ask", "procedure_travel": "Treatment × travel", "travel_guide": "Travel",
+    "review_curation": "What visitors ask", "procedure_travel": "Glowcation", "travel_guide": "Travel",
     "skincare": "Skincare",
 }
 
@@ -1270,7 +1270,7 @@ def render_index(cfg: dict, posts: list[dict]) -> str:
     band = ""
     if trips:
         links = "".join(f'<li><a href="/{p["slug"]}/">{esc(p["draft"]["blog"].get("title", ""))}<span>→</span></a></li>' for p in trips)
-        band = (f'<section class="band" id="trip"><div class="wrap band-in"><div><p class="kicker">Treatment × travel</p>'
+        band = (f'<section class="band" id="trip"><div class="wrap band-in"><div><p class="kicker">Glowcation</p>'
                 f'<h2>Plan your treatment around your Seoul trip</h2><p>Observation days, sun, flights and quiet places to recover — '
                 f'the practical side most guides skip.</p></div><ol>{links}</ol></div></section>')
     hero_img = cfg.get("_hero_image")

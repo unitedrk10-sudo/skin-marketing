@@ -79,7 +79,7 @@ def test_treatment_pages_need_two_posts_and_include_family(env, posts):
     assert list(pages)[0] == "skin_booster"                              # 글 많은 시술 먼저
     html_out = site_links.render_treatment({**common.load_yaml("site.yaml"), "domain": ""}, "skin_booster", pages["skin_booster"])
     assert "Ad</span>" in html_out                                     # 목록의 스폰서 글은 첫 화면처럼 광고 배지
-    assert html_out.index("Treatment guides") < html_out.index("Treatment × travel")
+    assert html_out.index("Treatment guides") < html_out.index("Glowcation")
 
 
 def test_post_page_shows_keep_reading_and_treatment_chips(env, posts):
