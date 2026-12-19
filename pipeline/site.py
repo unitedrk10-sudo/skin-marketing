@@ -742,6 +742,10 @@ def post_jsonld(cfg: dict, post: dict, sources: list[dict], faq: list[dict]) -> 
         s = draft["sponsor"]
         article["sponsor"] = {"@type": "MedicalOrganization", "name": s["name_en"], "url": s["official_url"]}
     out = [article]
+    if base:  # 홈 › 글 — 검색 결과의 경로 표시용
+        out.append({"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": cfg["name"], "item": base + "/"},
+            {"@type": "ListItem", "position": 2, "name": blog.get("title", ""), "item": article["url"]}]})
     if faq:
         out.append({"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
             {"@type": "Question", "name": f["q"], "acceptedAnswer": {"@type": "Answer", "text": f["a"]}} for f in faq]})

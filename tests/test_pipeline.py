@@ -1337,7 +1337,9 @@ def test_site_publishes_only_approved_posts(site_env, tmp_path):
     assert post.count("<h1>") == 1
     ld = [json.loads(m) for m in re.findall(r'<script type="application/ld\+json">(.*?)</script>', post)]
     assert ld[0]["citation"] == [URL] and "MedicalWebPage" in ld[0]["@type"]
-    assert ld[1]["@type"] == "FAQPage" and ld[1]["mainEntity"][0]["name"] == "Does it hurt?"
+    crumbs = ld[1]["itemListElement"]
+    assert ld[1]["@type"] == "BreadcrumbList" and [c["item"] for c in crumbs] == ["https://skinbound.example/", "https://skinbound.example/rejuran/"]
+    assert ld[2]["@type"] == "FAQPage" and ld[2]["mainEntity"][0]["name"] == "Does it hurt?"
     assert "https://skinbound.example/rejuran/" in (dist / "sitemap.xml").read_text(encoding="utf-8")
     assert "rejuran" in (dist / "llms.txt").read_text(encoding="utf-8")
     assert "Allow: /" in (dist / "robots.txt").read_text(encoding="utf-8")
