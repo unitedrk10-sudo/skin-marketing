@@ -440,7 +440,7 @@ def check_sources(draft: dict, fetch=fetch_page) -> tuple[list[Finding], list[di
 def check_cross(draft: dict) -> tuple[list[Finding], dict]:
     if llm.is_external("cross_review"):
         return [Finding("cross", "pending", "Claude Code 교차 검수 대기")], {"pending": True}
-    text = prompt("cross_review", today=date.today().isoformat(), facts=facts_text(draft.get("facts", [])),
+    text = prompt("cross_review", today=date.today().isoformat(), facts=facts_text(draft.get("facts", []), quotes=True),
                   script=script_text(draft) if shortform_on() else "(no short-form video is produced — review the blog only)",
                   blog=blog_text(draft))
     data, result = llm.generate_json("cross_review", text)

@@ -221,8 +221,10 @@ def blog_text(draft: dict) -> str:
     return f"# {blog.get('title', '')}\n\n_{blog.get('meta_description', '')}_\n\n{blog.get('markdown', '')}"
 
 
-def facts_text(facts: list[dict]) -> str:
-    return "\n".join(f"[{f['id']}] {f['text']} (source: {f.get('url', '')})" for f in facts)
+def facts_text(facts: list[dict], quotes: bool = False) -> str:
+    # quotes: 교차 검수용 — 원문 인용을 못 보면 원문 그대로 쓴 문장을 '사실보다 더 말한다'로 잘못 잡는다
+    return "\n".join(f"[{f['id']}] {f['text']} (source: {f.get('url', '')})"
+                     + (f"\n    quote: \"{f['quote']}\"" if quotes and f.get("quote") else "") for f in facts)
 
 
 def move_draft(draft_id: str, src: str, dst: str, allowed: set[tuple[str, str]]) -> Path:

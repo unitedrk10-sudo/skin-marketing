@@ -604,6 +604,8 @@ def test_cross_review_findings_are_caution(env):
     result = review_mod.review(common.content_dir("drafts") / draft_id, fetch=ok_fetch)
     assert result["grade"] == "caution"
     assert "⚠️" in review_mod.summary_line(result)
+    cross = next(p for s, p in env.calls if s == "cross_review")
+    assert f'quote: "{QUOTE}"' in cross  # 원문 인용까지 봐야 원문 그대로 쓴 문장을 '더 말한다'로 잡지 않는다
 
 
 # ---- 03 사람 검수 ----
