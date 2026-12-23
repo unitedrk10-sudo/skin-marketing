@@ -496,7 +496,7 @@ def refresh_hira() -> dict:
                 row = rows.setdefault(clinics.clinic_id(c), {
                     **c, "type": r.get("clCdNm", ""), "tel": r.get("telno") or "", "url": r.get("hospUrl") or "",
                     "sido": r.get("sidoCdNm") or "", "district": " ".join(x for x in (r.get("sgguCdNm"), r.get("emdongNm")) if x),
-                    "subjects": []})
+                    "doctors": clinics.doctor_counts(r), "subjects": []})
                 if code not in row["subjects"]:
                     row["subjects"].append(code)
             if page * HIRA_ROWS >= int(body.get("totalCount") or 0) or not batch:
@@ -1413,7 +1413,7 @@ def _without_naver(e: dict) -> dict:
 def public() -> dict:
     """검증을 통과한 기관만: {"by_hira": {심평원 id: 기관}, "list": [기관 (영문 이름 A–Z)], "as_of": 기준}.
     파일이 바뀌지 않았으면 다시 계산하지 않는다 (빌드 한 번에 글마다 부른다)."""
-    files = [contacts_file(), registry_file(), *verify_files()]
+    files = [contacts_file(), registry_file(), hira_file(), *verify_files()]
     stamp = tuple((str(f), f.stat().st_mtime) for f in files if f.exists())
     if _cache.get("stamp") == stamp:
         return _cache["data"]
@@ -1425,6 +1425,8 @@ def public() -> dict:
         # 네이버에서 찾은 채널은 검증 전 — 그 채널만 빼고 전에 보이던 대로 판정한다 (기관을 통째로 숨기지 않게)
         again = annotate({**entries, **{no: _without_naver(entries[no]) for no in held}})
         derived.update({no: again[no] for no in held})
+    hira_data = load_json(hira_file()) if hira_file().exists() else {}
+    counts = {k: r.get("doctors") for k, r in (hira_data.get("rows") or {}).items()}  # 의사 수는 최신 심평원 목록에서 (2026-12-23)
     out = []
     for no, d in derived.items():
         if not _visible(no, d, state):
@@ -1434,11 +1436,12 @@ def public() -> dict:
         out.append({"no": no, "name_en": reg["name_en"], "name_ko": hira.get("name", ""), "type": reg.get("type", ""),
                     "region": reg.get("region", ""), "district": district_en(reg.get("address", "")), "address": reg.get("address", ""),
                     "addr_ko": hira.get("addr", ""), "basis": d["basis"], "channels": d["channels"], "hira_id": hira.get("id", ""),
-                    "website": website_for(e)})
+                    "website": website_for(e), "doctors": counts.get(hira.get("id", ""))})
     out.sort(key=lambda x: (x["name_en"].casefold(), x["no"]))
     data = {"list": out, "by_hira": {x["hira_id"]: x for x in out if x["hira_id"]},
             "eligible": sum(d["included"] for d in derived.values()),  # 기준에 맞는 기관 (검증 통과 전 층 포함)
-            "as_of": (load_json(registry_file()).get("as_of", "") if registry_file().exists() else "")}
+            "as_of": (load_json(registry_file()).get("as_of", "") if registry_file().exists() else ""),
+            "hira_as_of": (hira_data.get("fetched_at") or "")[:10]}
     _cache.update(stamp=stamp, data=data)
     return data
 

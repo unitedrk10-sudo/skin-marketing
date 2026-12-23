@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,7 @@ log = get_logger("clinics")
 HIRA_URL = "https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList"
 DERMATOLOGY = "14"  # 심평원 진료과목 코드: 피부과
 DEFAULTS = {"radius_m": 700, "max_per_stop": 40, "refresh_days": 30}
+DROP_GUARD = 0.5  # 새 목록이 지난번의 절반 아래(또는 0곳)면 저장하지 않는다 — 2026-12-14 갱신 때 장소 17곳 중 14곳이 0곳으로 저장됐다
 
 
 class ClinicDataError(RuntimeError):
@@ -68,17 +70,34 @@ def _get(params: dict) -> dict:
             body = json.loads(resp.read().decode())
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ClinicDataError(f"심평원 병원정보서비스 호출 실패: {e}") from e
+    if not isinstance(body, dict) or "response" not in body:  # 게이트웨이 오류·한도 초과 응답을 '결과 0건'으로 읽지 않게
+        raise ClinicDataError(f"심평원 응답 형식이 다릅니다: {str(body)[:120]}")
     header = body.get("response", {}).get("header", {})
     if header.get("resultCode") not in ("00", "0", None):
         raise ClinicDataError(f"심평원 API 오류 {header.get('resultCode')}: {header.get('resultMsg')}")
     return body.get("response", {}).get("body", {})
 
 
+_sleep = time.sleep  # 테스트에서 바꾼다
+
+
+def _get_retry(params: dict) -> dict:
+    """심평원 한 쪽 — 504 같은 일시 오류는 기다렸다 다시 (세 번, 2026-12-23 갱신 중 504)."""
+    for wait in (10, 30, 0):
+        try:
+            return _get(params)
+        except ClinicDataError:
+            if not wait:
+                raise
+            _sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def fetch_near(lat: float, lng: float, radius_m: int) -> list[dict]:
     """반경 안 피부과 진료 의료기관 전부 (페이지를 끝까지 읽는다)."""
     out, page = [], 1
     while True:
-        body = _get({"pageNo": page, "numOfRows": 500, "dgsbjtCd": DERMATOLOGY,
+        body = _get_retry({"pageNo": page, "numOfRows": 500, "dgsbjtCd": DERMATOLOGY,
                      "xPos": f"{lng:.6f}", "yPos": f"{lat:.6f}", "radius": radius_m})
         items = (body.get("items") or {}) if isinstance(body.get("items"), dict) else {}
         rows = items.get("item") or []
@@ -91,7 +110,7 @@ def fetch_near(lat: float, lng: float, radius_m: int) -> list[dict]:
             out.append({"name": r.get("yadmNm", ""), "type": r.get("clCdNm", ""), "addr": r.get("addr", ""),
                         "district": " ".join(x for x in (r.get("sgguCdNm"), r.get("emdongNm")) if x),
                         "url": r.get("hospUrl") or "", "lat": c_lat, "lng": c_lng,
-                        "distance_m": distance_m(lat, lng, c_lat, c_lng)})
+                        "distance_m": distance_m(lat, lng, c_lat, c_lng), "doctors": doctor_counts(r)})
         total = int(body.get("totalCount") or 0)
         if page * 500 >= total or not rows:
             break
@@ -99,23 +118,43 @@ def fetch_near(lat: float, lng: float, radius_m: int) -> list[dict]:
     return sorted(out, key=lambda c: c["distance_m"])
 
 
+def doctor_counts(r: dict) -> dict | None:
+    """심평원 기본 목록에 같이 오는 의과 의사 수 — 전체(일반의·인턴·레지던트·전문의)와 전문의 (2026-12-23).
+    전문의는 어느 과든 전문의 자격이 있는 의사 수다 (피부과 전문의만 세는 값이 아니다). 0명이거나 값이 없으면 None."""
+    try:
+        sdr = int(r.get("mdeptSdrCnt") or 0)
+        total = sdr + sum(int(r.get(k) or 0) for k in ("mdeptGdrCnt", "mdeptIntnCnt", "mdeptResdntCnt"))
+    except (TypeError, ValueError):
+        return None
+    return {"doctors": total, "specialists": sdr} if total else None
+
+
 def refresh(force: bool = False) -> dict[str, int]:
-    """좌표 있는 관광지마다 주변 목록을 갱신 (refresh_days 안이면 건너뜀)."""
+    """좌표 있는 관광지마다 주변 목록을 갱신 (refresh_days 안이면 건너뜀).
+    새 목록이 비었거나 지난번의 절반 아래로 줄면 저장하지 않고, 다른 곳을 다 갱신한 뒤 실패로 알린다 (크론 알림)."""
     if not configured():
         raise ClinicDataError("DATA_GO_KR_KEY 가 없습니다 (공공데이터포털 병원정보서비스 인증키)")
-    cfg, done = settings(), {}
+    cfg, done, held = settings(), {}, {}
     for aid, a in attractions.load().items():
         if a.get("lat") is None:
             continue
         path = cache_dir() / f"{aid}.json"
-        if path.exists() and not force:
-            age = datetime.now(timezone.utc) - datetime.fromisoformat(load_json(path)["fetched_at"])
+        old = load_json(path) if path.exists() else None
+        if old and not force:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(old["fetched_at"])
             if age.days < cfg["refresh_days"]:
                 continue
         found = fetch_near(a["lat"], a["lng"], cfg["radius_m"])
+        before = len((old or {}).get("clinics") or [])
+        if before and (not found or (before >= 6 and len(found) < before * DROP_GUARD)):
+            held[aid] = f"{before}곳 → {len(found)}곳"
+            continue
         save_json(path, {"attraction": aid, "fetched_at": now_iso(), "radius_m": cfg["radius_m"], "source": "HIRA",
                          "clinics": found})
         done[aid] = len(found)
+    if held:
+        raise ClinicDataError("주변 병원 목록이 크게 줄어 저장하지 않았습니다 (지난 목록 유지, 심평원 응답 확인 필요): "
+                              + ", ".join(f"{a} {v}" for a, v in held.items()))
     return done
 
 

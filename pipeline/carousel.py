@@ -242,17 +242,19 @@ def _get(url: str, timeout: int):
     return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout)
 
 
-def pixabay_photo(query: str, out: Path) -> dict | None:
-    """무료 사진 (Pixabay 라이선스: 상업적 사용 가능, 출처 표기 의무 없음). 키·주소는 로그에 남기지 않는다."""
+def pixabay_photo(query: str, out: Path, orientation: str = "vertical", require: set[str] | None = None) -> dict | None:
+    """무료 사진 (Pixabay 라이선스: 상업적 사용 가능, 출처 표기 의무 없음). 키·주소는 로그에 남기지 않는다.
+    require: 태그에 이 단어 중 하나는 있어야 한다 — 검색이 느슨해 "seoul lanterns" 에 베트남 호이안 사진이 왔다 (2026-12-23)."""
     key = os.environ.get("PIXABAY_API_KEY")
     if not key or not query.strip():
         return None
     url = "https://pixabay.com/api/?" + urllib.parse.urlencode(
-        {"key": key, "q": query, "image_type": "photo", "orientation": "vertical", "safesearch": "true", "per_page": 30})
+        {"key": key, "q": query, "image_type": "photo", "orientation": orientation, "safesearch": "true", "per_page": 30})
     try:
         hits = json.load(_get(url, 30)).get("hits", [])
         for hit in hits:
-            if {t.strip() for t in hit.get("tags", "").split(",")} & NO_TAGS:
+            tags = {t.strip() for t in hit.get("tags", "").lower().split(",")}
+            if tags & NO_TAGS or (require and not {w for t in tags for w in re.findall(r"[a-z]+", t)} & require):  # "south-korea" 도
                 continue
             out.write_bytes(_get(hit["largeImageURL"], 60).read())
             return {"source": "pixabay", "query": query, "id": hit["id"], "page": hit.get("pageURL", ""),

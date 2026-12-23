@@ -48,6 +48,8 @@ CONTACT_KEY = "_contact"  # 등록 기관의 공식 채널 (키: _contact:<등�
 # shortcut: 처음 켤 때 등록 기관 수천 곳의 추적 링크를 한 빌드에 다 만들지 않는다 — 나머지는 다음 빌드에서 (그동안은 바로 연결)
 CONTACT_LINKS_PER_BUILD = 200
 CLINICS_PATH = "/clinics/"
+POLICY_PATH = "/policies/"
+POLICY_REVIEWED = "2026-12-23"  # 정책 페이지 문구를 고칠 때 같이 바꾼다 (화면에 "Last reviewed" 로 나온다)
 FACT_REF = re.compile(r"\s?\[(F\d+)\]")
 FAQ_HEADING = re.compile(r"^(##|###)\s+.*\b(FAQ|Frequently Asked Questions)\b", re.I | re.M)
 SAFE_HREF = re.compile(r"^(https?://|/|#|mailto:)", re.I)
@@ -332,8 +334,29 @@ def schedule_message() -> str:
 
 # ---------------- 본문 변환 ----------------
 
+SENTENCE_END = re.compile(r"[.!?][\"'”’)\]]*\s")
+
+
+def collapse_refs(md: str, facts: list[dict]) -> str:
+    """같은 출처의 [F#] 가 바로 붙어 있거나 이어지는 문장마다 거듭 붙으면 마지막 하나만 남긴다 — 화면용
+    (2026-12-23: 같은 [1] 이 한 글에 34번, "[1] [1]" 이 나란히). 한 줄(문단·목록 한 줄) 안에서만 묶고, 두 번호 사이에
+    출처 없는 문장이 끼어 있으면 그대로 둔다 — 그 문장이 그 출처의 말로 읽히지 않게. 표 줄은 칸마다 출처라 건드리지 않는다."""
+    key = {f["id"]: ("clinic" if f.get("kind") == PRACTICE_KIND else f.get("url")) for f in facts}
+    out = []
+    for line in md.split("\n"):
+        refs = [m for m in FACT_REF.finditer(line) if key.get(m.group(1))]
+        drop = [a for a, b in zip(refs, refs[1:]) if not line.lstrip().startswith("|")
+                and key[a.group(1)] == key[b.group(1)]
+                and not SENTENCE_END.search(line[a.end():b.start()].lstrip(" .,;:!?\"'”’)"))]
+        for m in reversed(drop):
+            line = line[:m.start()] + line[m.end():]
+        out.append(line)
+    return "\n".join(out)
+
+
 def _numbered_sources(md: str, facts: list[dict]) -> tuple[str, list[dict]]:
     """[F#] → 출처 번호. 같은 URL 은 한 번호로 묶는다. 의료 정보는 번호가 출처 페이지로 바로 연결된다 (출처 도메인 표시)."""
+    md = collapse_refs(md, facts)
     by_id = {f["id"]: f for f in facts}
     sources: list[dict] = []
     number_of_url: dict[str, int] = {}
@@ -519,6 +542,10 @@ filter:saturate(.85)}
 .side{position:sticky;top:28px;align-self:start;font-size:14px;padding-top:27px}
 .label{font-size:11.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600;margin:0 0 12px}
 .side ol{padding:0;margin:0 0 30px;list-style:none;border-left:1px solid var(--line)}
+a.how{font-size:13px;color:var(--sage);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+.toc summary{list-style:none;cursor:pointer}.toc summary::-webkit-details-marker{display:none}
+.revised{font-size:12px;color:var(--muted);margin:28px 0 0}
+.short{background:var(--sand);border-radius:4px;padding:22px 26px;margin:0 0 32px}.short .label{margin-bottom:8px}.short p:last-child{margin-bottom:0}
 .side li a{display:block;padding:7px 0 7px 16px;color:#4c524f}.side li a:hover{color:var(--ink)}
 .doc{background:var(--sand);border-radius:4px;padding:16px 18px;font-size:13.5px;color:#5a605d}.doc b{color:var(--ink)}
 .glance{background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:26px 30px;margin-bottom:40px}
@@ -585,7 +612,10 @@ html:lang(ko) .page h1{font-size:44px;line-height:1.25}html:lang(ko) .page h2{fo
 .proof div+div{border-top:1px solid var(--line)}.sec{margin-top:56px}.sec-hd{gap:16px}.sec-hd h2{font-size:34px;line-height:1.1}.sec-hd a{white-space:nowrap}
 .feat,.grid,.band-in,.ft-in{grid-template-columns:1fr;gap:28px}.feat h3{font-size:34px}.band-in{padding-top:56px;padding-bottom:56px}
 .art-fig{margin:28px 0}.art-fig img{width:100%;height:auto;border-radius:18px;display:block}.art-fig figcaption{font-size:14px;color:#5b6b62;margin-top:8px}.band h2{font-size:36px}.art-hd h1{font-size:42px}.art-grid{grid-template-columns:minmax(0,1fr);gap:20px;padding-top:32px}.prose .tscroll th,.prose .tscroll td{min-width:9em}.side{position:static}
-.glance{padding:20px}.glance dl{grid-template-columns:1fr;gap:4px}.glance dt{margin-top:10px}.art-img img{aspect-ratio:4/3}.page h1{font-size:40px}}
+.glance{padding:20px}.glance dl{grid-template-columns:1fr;gap:4px}.glance dt{margin-top:10px}.art-img img{aspect-ratio:4/3}.page h1{font-size:40px}
+.side .toc{border:1px solid var(--line);border-radius:4px;padding:12px 16px;margin-bottom:12px;background:var(--surface)}
+.side .toc summary{margin:0}.side .toc summary::after{content:" +"}.side .toc[open] summary::after{content:" −"}.side .toc ol{margin:12px 0 4px}
+.short{padding:18px 20px}}
 """
 
 
@@ -600,7 +630,7 @@ def page(cfg: dict, title: str, body: str, *, path: str, description: str = "", 
         f"<title>{esc(title)}</title>", f'<meta name="description" content="{esc(description or cfg["description"])}">',
         f'<meta property="og:title" content="{esc(title)}">', f'<meta property="og:site_name" content="{esc(cfg["name"])}">',
         f'<meta property="og:description" content="{esc(description or cfg["description"])}">',
-        f'<meta property="og:type" content="{"article" if path.count("/") == 2 and path not in ("/about/", "/privacy/", "/treatments/", "/partners/", "/data/", "/trends/", CLINICS_PATH) else "website"}">',
+        f'<meta property="og:type" content="{"article" if path.count("/") == 2 and path not in ("/about/", "/privacy/", "/treatments/", "/partners/", "/data/", "/trends/", CLINICS_PATH, POLICY_PATH) else "website"}">',
         '<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">'
         '<link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">'
         '<meta name="theme-color" content="#FBF9F6">',
@@ -646,7 +676,7 @@ def page(cfg: dict, title: str, body: str, *, path: str, description: str = "", 
 <p>{esc(cfg['description'])} AI-assisted content — not medical advice. Always consult a licensed doctor.
 Sponsored posts are clearly labeled advertisements.</p></div>
 <div><h4>Guides</h4><a href="/#guides">Latest guides</a><a href="/#trip">Seoul &amp; recovery</a>{foot_treat}{foot_trend}<a href="/rss.xml">RSS</a>{data_link}{waitlist_link}</div>
-<div><h4>About</h4><a href="/about/">About &amp; editorial policy</a><a href="/privacy/">Privacy</a>{contact}{partners}</div></div></footer>
+<div><h4>About</h4><a href="/about/">About</a><a href="{POLICY_PATH}">Editorial &amp; advertising policy</a><a href="/privacy/">Privacy</a>{contact}{partners}</div></div></footer>
 </body></html>"""
 
 def organization(cfg: dict) -> dict:
@@ -790,7 +820,7 @@ Until then we do not arrange consultations or bookings.</p>
 See <a href="/privacy/#waitlist">how we handle your email</a>.</label>
 <button class="btn" type="submit">Notify me</button></form>
 <p class="meta">One email when the service opens. No newsletter, and we do not pass your email to clinics.
-{f"To be removed, write to {contact}." if contact else ""}</p></aside>"""
+{f"To be removed, write to {contact}." if contact else ""} {policy_link("booking-help", "How the planned service will work")}</p></aside>"""
 
 
 def render_waitlist(cfg: dict, thanks: bool = False) -> str:
@@ -872,10 +902,13 @@ def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None,
     clinic_urls: 병원 id → 추적 링크. 없으면 병원 사이트로 바로 — 어느 쪽이든 모든 병원에 같은 'website' 링크.
     cfg clinic_contacts (2026-11-30): 모든 병원에 네이버 지도, 검증을 통과한 등록 외국인환자 유치 기관에만 등록 표시와
     그 병원 공식 채널 줄 (순서·모양은 그대로, 한국 방문자에게 채널 숨김)."""
-    stops = clinics.directory(_post_text(post["draft"]))
+    # 0곳인 정류장은 내지 않는다 — "all 0 clinics" 가 실제로 비어서인지 갱신 실패인지 독자는 모른다 (2026-12-14 갱신 실패)
+    stops = [s for s in clinics.directory(_post_text(post["draft"])) if s["clinics"]]
     if not stops:
         return ""
     esc = html.escape
+    # 의사 수는 켰을 때만, 그리고 값이 있는 목록에만 (예전 캐시엔 없다 — 다음 갱신부터 채워진다)
+    show_doctors = bool((cfg or {}).get("clinic_doctors")) and any(c.get("doctors") for s in stops for c in s["clinics"])
     public = clinic_contacts.public() if (cfg or {}).get("clinic_contacts") else None
     registered = public["by_hira"] if public else None
     parts = []
@@ -892,8 +925,9 @@ def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None,
             site_link = f' · <a href="{esc(site)}" rel="nofollow noopener" target="_blank">website</a>' if site else ""
             reg = (registered or {}).get(clinics.clinic_id(c))
             reg_tag = f' ({esc(reg["name_en"])}) <span class="reg">Listed in the official registry</span>' if reg else ""
+            docs = f'{doctors_text(c.get("doctors"))} · ' if show_doctors and c.get("doctors") else ""
             rows.append(f'<li>{esc(c["name"])}{reg_tag}{tag} <span class="meta">{esc(c["type"])} · {esc(c["district"])} · '
-                        f'{c["distance_m"]} m · {maps}{site_link}</span>{contact_row_html(reg, contact_urls) if reg else ""}</li>')
+                        f'{docs}{c["distance_m"]} m · {maps}{site_link}</span>{contact_row_html(reg, contact_urls) if reg else ""}</li>')
         shown = len(stop["clinics"])
         count = (f"all {stop['total']}" if shown == stop["total"] else f"the {shown} closest of {stop['total']}")
         parts.append(f'<details><summary>Near {esc(stop["name"])}: {count} clinics offering dermatology within '
@@ -902,7 +936,7 @@ def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None,
     contacts_note = (f'"Listed in the official registry" marks clinics in the Korean government\'s '
                      f'<a href="{REGISTRY_URL}" rel="nofollow noopener" target="_blank">registry of medical institutions for '
                      f'international patients</a>; for them we show the booking or contact channels the clinic publishes on its own '
-                     f'website or in the registry, in the same form for every clinic. {CONTACT_NOTE} '
+                     f'website, its Naver business listing or in the registry, in the same form for every clinic. {CONTACT_NOTE} '
                      + (f'<a href="{CLINICS_PATH}">All registered clinics by region</a>. ' if public["list"] else "")
                      ) if registered is not None else ""
     return (f'<section class="box clinics"><h2>Dermatology clinics near this route</h2>'
@@ -911,7 +945,20 @@ def clinic_directory_html(post: dict, clinic_urls: dict[str, str] | None = None,
             f'We do not recommend, rank or review clinics; names are shown in Korean as registered. '
             f'Website links are the addresses listed in the same public data, shown for every clinic that has one. '
             f'"Advertiser" marks clinics that pay us for labeled ads — it does not change their place in the list. '
-            f'{contacts_note}Check a clinic\'s status on the official registry before booking.</p>{"".join(parts)}</section>')
+            f'{DOCTORS_NOTE + " " if show_doctors else ""}{contacts_note}Check a clinic\'s status on the official registry before booking. {policy_link("clinic-lists")}</p>'
+            f'{"".join(parts)}</section>')
+
+
+DOCTORS_NOTE = ("Doctor numbers are the medical doctors each clinic reports to HIRA; \"specialists\" counts doctors board-certified "
+                "in any specialty, not only dermatology.")
+
+
+def doctors_text(d: dict | None) -> str:
+    """심평원 의사 수 한 줄 ("2 doctors (1 specialist)") — 모든 병원에 같은 형식, 숫자만 (2026-12-23, site.yaml clinic_doctors)."""
+    if not d:
+        return ""
+    n, s = d["doctors"], d["specialists"]
+    return f'{n} doctor{"s" if n != 1 else ""} ({s} specialist{"s" if s != 1 else ""})'
 
 
 BASIS_LABEL = {"dermatology": "dermatology department (HIRA)", "plastic_surgery": "plastic surgery department (HIRA)",
@@ -933,6 +980,7 @@ def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = Non
     except sponsors.SponsorError:
         advertisers = []
     rows, regions, letters = [], {}, set()
+    show_doctors = bool(cfg.get("clinic_doctors")) and any(x.get("doctors") for x in data["list"])
     for x in data["list"]:
         r_key, d_key = re.sub(r"[^a-z]", "", x["region"].lower()), re.sub(r"[^a-z]", "", x["district"].lower())
         regions.setdefault(r_key, x["region"])
@@ -941,10 +989,11 @@ def render_clinics_page(cfg: dict, data: dict, urls: dict[str, str] | None = Non
         where = ", ".join(v for v in (x["district"], x["region"]) if v)
         letter = x["name_en"][:1].upper() if x["name_en"][:1].isascii() and x["name_en"][:1].isalpha() else "#"
         letters.add(letter)
+        docs = f'{doctors_text(x.get("doctors"))} · ' if show_doctors and x.get("doctors") else ""
         rows.append(f'<li data-r="{r_key}" data-d="{d_key}" data-dn="{esc(x["district"])}" data-l="{letter}"><strong>{esc(x["name_en"])}</strong>'
                     + (f' <span lang="ko">{esc(x["name_ko"])}</span>' if x["name_ko"] else "")
                     + (' <span class="badge">Advertiser</span>' if ad else "")
-                    + f'<br><span class="meta">{esc(x["type"])} · {esc(where)} · {esc("; ".join(BASIS_LABEL[b] for b in x["basis"]))} · '
+                    + f'<br><span class="meta">{esc(x["type"])} · {esc(where)} · {docs}{esc("; ".join(BASIS_LABEL[b] for b in x["basis"]))} · '
                     f'<a href="{esc(naver_map_url(*q))}" rel="nofollow noopener" target="_blank">Naver Map</a> · '
                     f'<a href="{esc(google_map_url(*q))}" rel="nofollow noopener" target="_blank">Google Maps</a></span>'
                     + contact_row_html(x, urls) + "</li>")
@@ -961,8 +1010,10 @@ of medical institutions for international patients (as of {esc(registry_month(da
 department in Korea's public health-insurance data (HIRA), or that {"list" if partial else "lists"} at least two aesthetic treatments on {"their" if partial else "its"} own website.
 {f"We add clinics group by group as sample checks of the collected contact links pass: {len(rows)} of {data['eligible']} so far. " if partial else ""}The order is alphabetical by registered English name and never changes for payment. We do not recommend, rank or review clinics.
 "Advertiser" marks clinics that pay us for labeled ads; it changes nothing else.</p>
-<p>Booking and contact links are the ones each clinic publishes on its own official website, or the international desk listed in the
-registry. <strong>{esc(CONTACT_NOTE)}</strong> Check a clinic's registration on the official registry before you go.</p>
+{f'<p>{esc(DOCTORS_NOTE)} Doctor numbers as of {esc(data.get("hira_as_of") or "-")}.</p>' if show_doctors else ""}
+<p>Booking and contact links are the ones each clinic publishes on its own official website or Naver business listing, or the
+international desk listed in the registry. <strong>{esc(CONTACT_NOTE)}</strong> Check a clinic's registration on the official registry
+before you go. {policy_link("registered-clinics")}</p>
 <form class="cfilter" id="cf" hidden><label>Region <select id="cf-r"><option value="">All regions</option>{options}</select></label>
 <label>District <select id="cf-d"><option value="">All districts</option></select></label>
 <div class="az" id="cf-l" role="group" aria-label="First letter"><button type="button" data-l="" aria-pressed="true">All</button>{az}</div></form>
@@ -1034,7 +1085,8 @@ def route_ad_html(cfg: dict, sponsor: dict | None, tracked_url: str | None) -> s
     return (f'<aside class="adcard" data-geo-ad hidden><span class="badge">{label}</span> '
             f'<strong>{esc(sponsor["name_en"])}</strong>{" — " + esc(tagline) if tagline else ""}'
             f'{" · " + esc(area) if area else ""} · <a href="{href}" rel="sponsored noopener" target="_blank">Official website</a>'
-            f'<br><span class="meta">Advertisement. Not a recommendation; it does not affect the clinic list or this guide.</span>'
+            f'<br><span class="meta">Advertisement. Not a recommendation; it does not affect the clinic list or this guide. '
+            f'{policy_link("ad-cards")}</span>'
             f'</aside>')
 
 
@@ -1081,6 +1133,19 @@ def glance_html(draft: dict, sources: list[dict]) -> str:
     if len(rows) < 3:
         return ""
     return f'<section class="glance"><p class="label">At a glance</p><dl>{"".join(rows[:5])}</dl></section>'
+
+
+SHORT_ANSWER_SINCE = "2026-11-21"  # 도입부에서 질문에 바로 답하라는 작성 규칙이 생긴 날 — 그 전 글의 도입부는 상자에 넣지 않는다
+REFRESH_KIND = "refresh"  # 2026-12-23 게시 글 일괄 개정(일회성 예외) — 그때 도입부를 짧은 답으로 고친 글도 상자에 넣는다
+# 목차는 넓은 화면에선 펼치고 휴대폰에선 접는다 (스크립트가 안 돌면 펼친 채로)
+TOC_SCRIPT = ('<script>(function(){var d=document.currentScript.previousElementSibling;'
+              'if(d&&window.matchMedia&&matchMedia("(max-width:760px)").matches)d.open=false})()</script>')
+
+
+def short_answer(draft: dict) -> bool:
+    """도입부를 "Short answer" 상자로 보일 글 (개편 C1, 2026-12-23) — 표시만 바뀌고 본문은 그대로. 스폰서 글은 맨 앞이 광고 표시라 제외."""
+    return not draft.get("sponsor") and ((draft.get("created_at") or "")[:10] >= SHORT_ANSWER_SINCE
+                                         or any(r.get("kind") == REFRESH_KIND for r in draft.get("revisions") or []))
 
 
 def read_minutes(md: str) -> int:
@@ -1140,7 +1205,7 @@ def buy_html(draft: dict, aff_urls: dict[str, str] | None = None) -> str:
     discount = f" {esc(cfg['discount'])}" if cfg.get("discount") else ""
     routed = bool(aff_urls)
     return (f'<section class="buy" id="where-to-buy"><h2>Where to buy online</h2>'
-            f'<p class="aff-note"><b>{esc(affiliates.DISCLOSURE_LINKS)}</b>{discount}</p><ul>{"".join(rows)}</ul>'
+            f'<p class="aff-note"><b>{esc(affiliates.DISCLOSURE_LINKS)}</b>{discount} {policy_link("affiliate")}</p><ul>{"".join(rows)}</ul>'
             '<p class="meta">Olive Young Global ships to many countries but not to the United States. '
             + ("Visitors in the US are sent to Olive Young US instead, which carries a different range, so a product may not be there. "
                if routed else "")
@@ -1166,7 +1231,8 @@ def render_post(cfg: dict, post: dict, tracked_url: str | None = None, registry_
     md, sources = _numbered_sources(strip_leading_h1(blog["markdown"]), draft.get("facts", []))
     body_html = insert_figures(_rewrite_links(render_markdown(md), sponsor, tracked_url), post.get("figures") or [])
     esc = html.escape
-    badge = f'<span class="badge">{sponsors.label(sponsor)} · Ad by {esc(sponsor["name_en"])}</span>' if sponsor else ""
+    badge = (f'<span class="badge">{sponsors.label(sponsor)} · Ad by {esc(sponsor["name_en"])}</span>'
+             f'<span>{policy_link("sponsored")}</span>') if sponsor else ""
     ad_sponsor = route_ad_sponsor(post)
     buy = "" if sponsor else buy_html(draft, aff_urls)
     clinic_html = (clinic_directory_html(post, clinic_urls, cfg, contact_urls)
@@ -1189,26 +1255,33 @@ def render_post(cfg: dict, post: dict, tracked_url: str | None = None, registry_
     updated = f"<span>Updated {esc(modified[:10])}</span>" if modified[:10] > post["date"][:10] else ""
     heads = H2_WITH_ID.findall(body_html)
     toc = "".join(f'<li><a href="#{i}">{re.sub(r"<[^>]+>", "", t)}</a></li>' for i, t in heads)
+    # 첫 소제목 앞 도입부를 요약 상자보다 먼저 — 휴대폰에서 본문 첫 문단이 3.7화면 아래에 있었다 (2026-12-23)
+    cut = body_html.find("<h2")
+    intro, rest = (body_html[:cut], body_html[cut:]) if cut > 0 else ("", body_html)
+    if intro.strip() and short_answer(draft):
+        intro = f'<section class="short"><p class="label">Short answer</p>{intro}</section>'
     body = f"""<div class="wrap crumbs"><a href="/#guides">Guides</a> &nbsp;/&nbsp; {esc(category_label(draft))}</div>
 <header class="wrap art-hd"><p class="kicker">{esc(category_label(draft))}</p>
 <h1>{esc(blog.get('title', ''))}</h1>
-{f'<p class="aff-top"><b>Affiliate disclosure:</b> {esc(affiliates.DISCLOSURE_TOP)} <a href="#where-to-buy">Where to buy</a></p>' if buy else ""}
+{f'<p class="aff-top"><b>Affiliate disclosure:</b> {esc(affiliates.DISCLOSURE_TOP)} <a href="#where-to-buy">Where to buy</a> · {policy_link("affiliate")}</p>' if buy else ""}
 {f'<p class="sub">{esc(blog["meta_description"])}</p>' if blog.get("meta_description") else ""}
 <div class="ameta">{badge}<span>Published {esc(post['date'][:10])}</span>{updated}<span>{read_minutes(blog.get("markdown", ""))} min read</span></div></header>
 {photo}
-<div class="wrap art-grid"><aside class="side">{f'<p class="label">On this page</p><ol>{toc}</ol>' if toc else ""}
+<div class="wrap art-grid"><aside class="side">{f'<details class="toc" open><summary class="label">On this page</summary><ol>{toc}</ol></details>{TOC_SCRIPT}' if toc else ""}
 <div class="doc"><b>Not medical advice.</b> Every medical statement links to its source. Results and side effects vary —
 please consult a licensed doctor before any treatment.</div></aside>
-<article class="prose">{glance_html(draft, sources)}
+<article class="prose">{intro}
+{glance_html(draft, sources)}
+{rest}
 {naver_trends.post_html(post, post.get("trend"))}
-{body_html}
 {buy}
 {registry_box(registry_url) if not sponsor and draft.get("content_type") in REGISTRY_AXES else ""}
 {clinic_html}
 {route_ad_html(cfg, ad_sponsor, ad_url)}
 {site_links.related_html(post, posts, pages) if posts else ""}
 {"" if sponsor else waitlist_html(cfg, f"/{post['slug']}/")}
-<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section></article></div>{geo_ad_script(cfg) if ad_sponsor or "data-geo-ad" in clinic_html else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
+<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section>
+{f'<p class="revised">Last revised {esc(modified[:10])}</p>' if updated else ""}</article></div>{geo_ad_script(cfg) if ad_sponsor or "data-geo-ad" in clinic_html else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
     faq = extract_faq(strip_leading_h1(blog["markdown"]))
     return page(cfg, f"{blog.get('title', '')} | {cfg['name']}", body, path=f"/{post['slug']}/",
                 description=blog.get("meta_description", ""), jsonld=post_jsonld(cfg, post, sources, faq),
@@ -1298,7 +1371,7 @@ def render_about(cfg: dict, posts: list[dict] | None = None) -> str:
     body = f"""<h1>About {name}</h1>
 <p>{html.escape(cfg['description'])}</p>
 {operator_html(cfg)}
-<h2>How our guides are made</h2>
+<h2 id="how">How our guides are made</h2>
 <ol><li>Topics come from what international visitors search for and ask about.</li>
 <li>An AI model gathers facts, and <strong>every fact must cite a source</strong> — peer-reviewed research, government and
 professional-society pages first. Clinic websites are never used as sources for medical claims.</li>
@@ -1312,25 +1385,12 @@ side effects vary from person to person — always consult a licensed doctor.</p
 <h2>What we never do</h2>
 <ul><li>No clinic rankings, "best clinic" lists, patient testimonials or before-and-after photos.</li>
 <li>No clinic recommendations or booking links in our independent guides, and no payment from clinics for those guides.</li>
-<li>Route guides may end with a list of every clinic with a dermatology department near the route, taken from Korean
-government public data and sorted by distance only. Clinics cannot pay to be added, removed or moved in that list;
-advertisers are marked.</li>
-<li>Some route guides show one small card labeled <em>Ad</em> for a clinic in the same area. It is a flat-fee advertisement,
-not a recommendation, and it does not change the guide's text or the clinic list.</li></ul>
-<h2>Affiliate links (skincare)</h2>
-<p>Some skincare guides end with links to buy the products online. These are affiliate links: we earn a commission when
-you buy through them. Every such post says so at the top and again right above the links. Products are picked by the
-criteria stated in the post, such as ingredients and sun-protection ratings, not by commission. We do not take
-affiliate commissions or any other payment from clinics for our independent guides.</p>
-<h2>Sponsored posts</h2>
-<p>Some posts are advertisements paid for by a licensed clinic at a flat fee, or produced free of charge during a short
-partner pilot. They are always labeled <em>Sponsored</em> or <em>Partner</em> and as an advertisement at the top, the clinic is the advertiser and approves the final text, links to the clinic are marked as
-sponsored, and the same accuracy and advertising rules apply. Clinics cannot pay to appear in, or influence, the text of our independent guides.</p>
-<h2>How the site is funded</h2>
-<p>The guides are free to read. Income comes only from the three things described above: affiliate commissions on
-skincare products, labeled sponsored posts and labeled clinic ad cards. Clinic advertising is flat-fee only — never per
-click, booking or patient.</p>
-{funding_html(posts)}
+<li>Clinic lists are complete and sorted by distance or alphabet only; clinics cannot pay to be added, removed or moved.</li></ul>
+<h2>Advertising and money</h2>
+<p>The guides are free to read. We earn money in three labeled ways only: flat-fee sponsored posts by clinics, small flat-fee
+clinic ad cards shown to visitors outside Korea, and affiliate links in some skincare guides. None of them changes what an
+independent guide says or the order of any clinic list. The <a href="{POLICY_PATH}">editorial and advertising policy</a>
+sets out each rule and how many posts carry each kind of income.</p>
 <h2>Corrections and updates</h2>
 <p>Found something wrong or out of date? Write to {contact} with the page and the sentence. We check it against the
 source, fix confirmed errors and show an updated date on the post.</p>
@@ -1400,6 +1460,88 @@ for your country code. Nothing is stored.</li>
     return page(cfg, f"Privacy — {cfg['name']}", f'<div class="page">{body}</div>', path="/privacy/")
 
 
+def policy_link(anchor: str, text: str = "How this works") -> str:
+    """광고 배지·광고 카드·병원 목록·제휴 표시·대기 명단 옆의 정책 링크 (개편 A2, 2026-12-23)."""
+    return f'<a class="how" href="{POLICY_PATH}#{anchor}">{html.escape(text)}</a>'
+
+
+def render_policies(cfg: dict, posts: list[dict]) -> str:
+    """편집·광고 정책 (개편 A1, 2026-12-23) — 돈과 목록의 규칙을 한 곳에, 각 표시 옆 링크가 해당 단락으로 온다.
+    문구는 코드가 실제로 지키는 규칙만 쓴다 (CLAUDE.md 구조 메모: 병원 목록·등록 기관 채널·광고 카드·스폰서·제휴·시스템의 선).
+    예약 도움 단락은 2026-11-26 운영자 결정(개편 계획 5-2) — 요율은 등록 때 정해 출시 전에 이 페이지에 쓴다."""
+    esc = html.escape
+    contact = esc(cfg.get("contact_email") or "the contact address on this site")
+    year = (cfg.get("waitlist") or {}).get("launch_year")
+    # 유치업 등록번호(operator.facilitator_no)가 생기면 "등록 전" 문장은 빠진다 — 그때 누가 얼마를 내는지 이 단락에 사람이 채운다
+    before = ("" if (cfg.get("operator") or {}).get("facilitator_no") else
+              " It is not registered yet, so until then we do not arrange consultations or bookings, and we do not refer anyone to a clinic.")
+    registered = f"""<h2 id="registered-clinics">Registered clinics and their contact links</h2>
+<ul><li>The <a href="{CLINICS_PATH}">registered clinic list</a> covers clinics in the government's Medical Korea registry of medical
+institutions for international patients that have a dermatology or plastic surgery department in HIRA data, or list at least two
+aesthetic treatments on their own website. It is alphabetical and never reordered for payment.</li>
+<li>Booking and contact links are only the ones a clinic publishes itself — on its official website, its Naver business listing or
+in the registry — shown in the same form for every clinic. We add clinics group by group, after sample checks of the collected
+links pass.</li>
+<li>{esc(CONTACT_NOTE)}</li></ul>""" if cfg.get("clinic_contacts") else ""
+    booking = f"""<h2 id="booking-help">Booking help planned for {esc(str(year))}</h2>
+<p>We plan to offer a booking-help service for international visitors from {esc(str(year))}, run by a company registered in Korea as a
+foreign-patient facilitator.{before} When it opens:</p>
+<ul><li>We will not choose a clinic for you. We will only help with a clinic you have chosen.</li>
+<li>The terms will be the same for every registered clinic.</li>
+<li>Before it opens, this page will say who pays and how much — a fee from you or a commission from the clinic. Any clinic
+commission will stay within the rate cap that Korea's Ministry of Health and Welfare sets under Korean law.</li>
+<li>Guides and clinic lists will keep the rules on this page, whether or not a clinic works with the service.</li></ul>""" if year else ""
+    doctors = ("<li>Each clinic also shows how many medical doctors it reports to HIRA and how many of them are board-certified "
+               "specialists in any field — public figures in the same form for every clinic, not a rating.</li>"
+               if cfg.get("clinic_doctors") else "")
+    body = f"""<h1>Editorial and advertising policy</h1>
+<p class="meta">Last reviewed {POLICY_REVIEWED}</p>
+<p>{esc(cfg['name'])} is free to read. This page sets out how guides are made, how clinic lists work and every way money comes in,
+so you can judge what you read. <a href="/about/">About us</a> explains who runs the site.</p>
+<h2 id="independent-guides">Independent guides</h2>
+<ul><li>Every medical statement links to a source we checked against the page it came from — peer-reviewed research,
+government and professional-society pages first. Clinic websites are never sources for medical claims.</li>
+<li>Guides never name, rank or recommend a clinic, and contain no patient testimonials, before-and-after photos or clinic
+discounts.</li>
+<li>No one pays for a guide or can change its text. Guides are written with AI assistance and checked automatically; anything the
+checks flag is read and approved by a person (<a href="/about/#how">how guides are made</a>).</li></ul>
+<h2 id="clinic-lists">Clinic lists in route guides</h2>
+<ul><li>Some route guides end with every clinic that has a dermatology department within a set distance of the route, taken from
+the Korean government's public health-insurance facility data (HIRA) and sorted by distance only.</li>
+<li>Clinics cannot pay to be added, removed or moved. "Advertiser" marks clinics that pay us for labeled ads; it changes nothing else.</li>
+<li>Every clinic with a website address in the public data gets the same "website" link. These links pass through our link
+counter, so we know how many readers went to each clinic's website. We may show a clinic its own count; it never changes the
+list, and our fees never depend on it.</li>{doctors}</ul>
+{registered}
+<h2 id="ad-cards">Clinic ad cards</h2>
+<ul><li>Some route guides show one small card labeled "Ad" for a clinic in the same area. It is a flat-fee advertisement, not a
+recommendation.</li>
+<li>One advertiser per guide. The card does not change the guide's text or the clinic list.</li>
+<li>Ad cards are shown only to visitors outside Korea.</li></ul>
+<h2 id="sponsored">Sponsored and partner posts</h2>
+<ul><li>A sponsored post is an advertisement by a licensed clinic, paid at a flat fee. A partner post is the same, produced free of
+charge during a pilot of up to six months.</li>
+<li>Both are labeled as advertisements at the top, the clinic approves the final text, and links to the clinic are marked as
+sponsored. The same accuracy rules and Korean medical-advertising rules apply.</li>
+<li>Sponsored posts never appear in the "Keep reading" links of independent guides, and clinics cannot pay to appear in or
+influence an independent guide.</li></ul>
+<h2 id="affiliate">Affiliate links</h2>
+<ul><li>Some skincare guides end with links to buy the products at Olive Young. Links to Olive Young Global are affiliate links: we
+earn a commission if you buy through them.</li>
+<li>Visitors in the US are sent to Olive Young US instead, where we currently earn no commission.</li>
+<li>Products are chosen by the criteria stated in each guide, such as ingredients and sun-protection ratings, not by commission.
+Each such guide says so at the top and right above the links, and its card is marked "Affiliate links".</li>
+<li>We never take affiliate commissions or other payments from clinics for independent guides.</li></ul>
+{booking}
+<h2 id="money">How the site is funded</h2>
+<p>Income comes only from the labeled sponsored posts, clinic ad cards and affiliate links described above. Clinic advertising is
+flat-fee only — never per click, booking or patient.</p>
+{funding_html(posts)}
+<p>Questions or corrections: {contact}.</p>"""
+    return page(cfg, f"Editorial and advertising policy — {cfg['name']}", f'<div class="page">{body}</div>', path=POLICY_PATH,
+                description=f"How {cfg['name']} makes its guides, how clinic lists work and every way the site earns money.")
+
+
 def render_llms_txt(cfg: dict, posts: list[dict]) -> str:
     base = base_url(cfg)
     lines = [f"# {cfg['name']}", "", f"> {cfg['description']}", "",
@@ -1426,7 +1568,7 @@ def render_llms_txt(cfg: dict, posts: list[dict]) -> str:
                   f"- [Dermatology and aesthetic clinics registered for international patients]({base}{CLINICS_PATH}): {listed} clinics "
                   "from Korea's official Medical Korea registry, alphabetical, with the booking or contact channels each clinic "
                   "publishes itself (not a recommendation)"]
-    lines += ["", "## About", f"- [Editorial policy]({base}/about/)",
+    lines += ["", "## About", f"- [About]({base}/about/)", f"- [Editorial and advertising policy]({base}{POLICY_PATH})",
               f"- [All guides as one Markdown file]({base}/llms-full.txt)"]
     return "\n".join(lines) + "\n"
 
@@ -1448,7 +1590,7 @@ def render_post_md(cfg: dict, post: dict, aff_urls: dict[str, str] | None = None
             sources.append(fact["url"])
         return f" [{sources.index(fact['url']) + 1}]({fact['url']})"
 
-    body = FACT_REF.sub(ref, strip_leading_h1(blog.get("markdown", "")).replace("<", "&lt;"))
+    body = FACT_REF.sub(ref, collapse_refs(strip_leading_h1(blog.get("markdown", "")), draft.get("facts", [])).replace("<", "&lt;"))
     s = draft.get("sponsor")
     head = [f"# {blog.get('title', '')}", ""]
     if s:
@@ -1554,7 +1696,7 @@ def render_note(cfg: dict, note: dict) -> str:
 
 def render_sitemap(cfg: dict, posts: list[dict]) -> str:
     base = base_url(cfg)
-    urls = [("/", posts[0]["date"] if posts else ""), ("/about/", ""), ("/privacy/", "")]
+    urls = [("/", posts[0]["date"] if posts else ""), ("/about/", ""), (POLICY_PATH, ""), ("/privacy/", "")]
     if cfg.get("data_page"):
         urls.append(("/data/", ""))
         urls += [(f"/data/notes/{n['id']}/", n["as_of"]) for n in importlib.import_module("pipeline.data_notes").published()]
@@ -1811,6 +1953,7 @@ def build(out: Path | None = None) -> dict:
                                                      aff_urls=p["aff_urls"], contact_urls=contact_urls))
     write("index.html", render_index(cfg, posts))
     write("about/index.html", render_about(cfg, posts))
+    write("policies/index.html", render_policies(cfg, posts))
     write("privacy/index.html", render_privacy(cfg))
     if pages:
         write("treatments/index.html", site_links.render_treatments_index(cfg, pages))

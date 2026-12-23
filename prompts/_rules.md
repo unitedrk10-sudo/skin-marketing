@@ -19,7 +19,7 @@ Accuracy:
 - When citing a study, say who and how many it covered when the source states it ("a small study of 30 adults", "in a split-face trial of 22 patients", "in East Asian patients") and do not stretch a small or specific study into a general rule.
 - Do not cherry-pick: if the same source reports no benefit, mixed results or side effects for the point you cite, include them alongside the favorable result.
 - Product facts (what a device or injectable is, its ingredients, approvals) may cite the manufacturer's official product page — manufacturers, not clinics.
-- When readers need to find or check a clinic, point to official registries instead of any clinic: Medical Korea's list of registered medical institutions for foreign patients (https://www.medicalkorea.or.kr/en/registeredhospitals) and the Korean government's medical-license information. Never recommend or link an individual clinic.
+- When readers need to find or check a clinic, point to the official registry instead of any clinic: Medical Korea's list of registered medical institutions for foreign patients (https://www.medicalkorea.or.kr/en/registeredhospitals). To know who will treat them, tell readers to ask the clinic for the treating doctor's full name and specialty in writing. Do not say a public doctor-license or specialist lookup exists unless a fact in your list describes one. Never recommend or link an individual clinic.
 - Price information is always a range for the category (e.g., "typically ranges from ... in Seoul"), never a single clinic's price list.
 - Entry requirements (K-ETA, visas), tax refund rules and similar facts change often — only use sources from the last 12 months and say "as of <month year>".
 
