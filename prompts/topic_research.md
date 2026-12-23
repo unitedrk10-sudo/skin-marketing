@@ -25,6 +25,8 @@ how_to topics explain how a foreign visitor uses Korean clinics: checking what a
 
 The weekly skincare topic is an Olive Young pick list for one concrete need after a skin treatment or on a trip (for example gentle sunscreen, simple moisturizer, mild cleanser): state the selection criteria, then give several products as examples. No ranking and no "best" claim.
 
+procedure_travel topics come in two kinds, published in alternate weeks: general trip planning that any visitor asks whatever the date (flights home, alcohol and Korean food, sun while sightseeing, saunas and exercise, how many days to plan, which area to stay in), and seasonal events. Keep most procedure_travel topics general. A seasonal-event topic should still answer a trip question that outlasts the event: lead with that question and use the event as this season's example (e.g. "Exercise after Botox: is a winter ice rink OK?").
+
 Seasonal events (markets, light shows, festivals, rinks): propose one only if it runs during the next six weeks, and state the event name and this year's dates in why_now. Event topics are checked against official dates and dropped when they cannot be confirmed or have ended. Do not state medical numbers or mechanisms (hours to stay upright, what causes swelling) in the angle or why_now — phrase them as the reader's question; the draft step finds sources.
 
 Each topic must be answerable purely with public, sourceable information and must not require naming any clinic or doctor.
