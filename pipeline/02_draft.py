@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -449,6 +450,7 @@ def fix(draft_id: str, findings: list[dict]) -> str:
         raise ValueError(f"{draft_id} 는 {state}/ 에 있어 수정할 수 없습니다 (drafts/ 만 가능)")
     draft = load_draft(path)
     sponsor = draft.get("sponsor")
+    before = blog_text(draft)
     text = prompt(
         "fix_draft",
         rules=sponsors.rules_text(sponsor) if sponsor else None,
@@ -467,10 +469,20 @@ def fix(draft_id: str, findings: list[dict]) -> str:
         add_disclosures(draft, sponsor)  # 광고 표시는 코드가 다시 확인해 넣는다
     draft["autofixed"] = draft.get("autofixed", 0) + 1
     draft["revisions"] = draft.get("revisions", []) + [
-        {"at": now_iso(), "note": f"검수 지적 {len(findings)}건 자동 수정 ({result.model})", "auto": True, "kind": "fix"}]
+        {"at": now_iso(), "note": f"검수 지적 {len(findings)}건 자동 수정 ({result.model})", "auto": True, "kind": "fix",
+         # 무엇을 왜 고쳤는지 — 틀린 지적을 따라 맞는 내용을 지운 건 아닌지 나중에 볼 수 있게 (2026-12-23)
+         "findings": [{"why": f["message"], "quote": f.get("quote", "")} for f in findings],
+         "changes": _changed_lines(before, blog_text(draft))}]
     write_files(path, draft)
     log.info("자동 수정: %s (지적 %d건)", draft_id, len(findings))
     return draft_id
+
+
+def _changed_lines(old: str, new: str) -> list[dict]:
+    """바뀐 줄(문단)만 전후로 — 이전 본문은 따로 저장하지 않으므로 자동 수정 기록에 남긴다."""
+    a, b = old.splitlines(), new.splitlines()
+    return [{"before": "\n".join(a[i1:i2]), "after": "\n".join(b[j1:j2])}
+            for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op != "equal"]
 
 
 def parse_pick(pick: str, total: int) -> list[int]:
