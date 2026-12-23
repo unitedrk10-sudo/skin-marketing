@@ -287,7 +287,8 @@ def check_rules(draft: dict, banned: list[tuple[str, re.Pattern]] | None = None)
     if not BLOG_DISCLOSURE.search(texts["blog"]):
         findings.append(Finding("rules", "block", "[blog] AI 활용·출처 기반 고지 문장 없음"))
 
-    findings += check_sponsor(draft, texts, human) if sponsor else check_no_sponsor_names(texts)
+    # 구매 링크 목록은 코드가 출처 제품명으로 만든다 — 본문에 이름이 없어도 그 제품명을 같이 본다
+    findings += check_sponsor(draft, texts, human) if sponsor else check_no_sponsor_names({**texts, "products": "\n".join(products)})
     if draft.get("content_type") == "skincare":
         for where, text in texts.items():
             for m in COSMETIC_PATTERNS.finditer(text):
@@ -373,9 +374,11 @@ def check_affiliate_products(draft: dict) -> list[Finding]:
 
 
 def check_no_sponsor_names(texts: dict[str, str]) -> list[Finding]:
-    """중립 정보 글에는 스폰서 병원이 등장하면 안 된다 (트랙 분리 — 대가 받은 병원의 숨은 노출 방지)."""
+    """중립 정보 글에는 스폰서 병원이 등장하면 안 된다 (트랙 분리 — 대가 받은 병원의 숨은 노출 방지).
+    운영 주체와 이해관계가 있는 병원·브랜드(sponsors.yaml related)도 같다 — 광고면 광고 표시 (2026-12-23 운영자 결정)."""
     try:
         registered = sponsors.load().values()
+        linked = sponsors.related()
     except sponsors.SponsorError as e:
         return [Finding("rules", "block", f"스폰서 목록 오류로 확인 불가: {e}")]
     findings = []
@@ -384,6 +387,13 @@ def check_no_sponsor_names(texts: dict[str, str]) -> list[Finding]:
             for where, text in texts.items():
                 if name and name.lower() in text.lower():
                     findings.append(Finding("rules", "block", f"[{where}] 중립 글에 스폰서 병원 노출: {s['id']}", name))
+    for r in linked:
+        for name in (r.get("name_en"), r.get("name_ko"), sponsors.official_host(r) if r.get("official_url") else ""):
+            # 낱말 단위로 본다 — 짧은 브랜드명이 다른 낱말 속에서 걸리지 않게 (Form → information)
+            pat = name and re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", re.I)
+            for where, text in texts.items():
+                if pat and pat.search(text):
+                    findings.append(Finding("rules", "block", f"[{where}] 중립 글에 관련 업체 노출 — 광고(스폰서 글)로만", name))
     return findings
 
 

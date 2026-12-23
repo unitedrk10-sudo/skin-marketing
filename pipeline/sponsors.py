@@ -82,11 +82,22 @@ def banned_hits(text: str) -> list[str]:
     return [term for term, pat in review.load_banned() if pat.search(text)]
 
 
-def load() -> dict[str, dict]:
+def _data() -> dict:
     path = sponsors_file()
-    if not path.exists():
-        return {}
-    items = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("sponsors") or []
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
+
+
+def related() -> list[dict]:
+    """운영 주체와 이해관계가 있는 병원·브랜드 (sponsors.yaml related) — 광고면 광고 표시, 중립 글에는 싣지 않는다 (2026-12-23 운영자 결정)."""
+    items = _data().get("related") or []
+    for r in items:
+        if not isinstance(r, dict) or not (r.get("name_en") or r.get("name_ko")):
+            raise SponsorError(f"related 항목에 name_en 또는 name_ko 가 필요합니다: {r}")
+    return items
+
+
+def load() -> dict[str, dict]:
+    items = _data().get("sponsors") or []
     out = {}
     for s in items:
         v = validate(s)
@@ -193,11 +204,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.parse_args(argv)
     try:
         sponsors = load()
+        linked = related()
     except (SponsorError, ValueError, KeyError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     if not sponsors:
         print(f"스폰서 없음 ({sponsors_file()})")
+    if linked:
+        print(f"관련 업체 {len(linked)}곳 — 중립 글·SNS 글에 나오면 ⛔ (광고로만)")
     for s in sponsors.values():
         issues = problems(s)
         state = "게시 가능" if not issues else " / ".join(issues)

@@ -25,3 +25,12 @@ sponsors:
       end: 2027-03-31
     ad_review_required: false          # 의료광고 사전심의 대상 매체면 true (변호사·심의기구 확인 후)
     review_no: ""                      # 심의번호. ad_review_required: true 면 필수 (없으면 ⛔)
+
+# 관련 업체 (2026-12-23 운영자 결정): 운영 주체와 이해관계(지분·투자·운영 계약 등)가 있는 병원·브랜드. 광고면 광고 표시.
+# 중립 글·SNS 글, 구매 링크로 나갈 제품명에 이름이나 사이트 주소가 나오면 02b ⛔ — 광고(스폰서 글)로만 싣는다.
+# 관련 병원이 광고하면 위 sponsors 에도 광고주로 넣는다 (광고 표시·병원 목록 "Advertiser" 표시).
+# 낱말 단위로 찾으므로 다른 말과 헷갈리지 않는 전체 이름을 적는다.
+related: []
+#  - name_en: Example Brand
+#    name_ko: 예시브랜드
+#    official_url: https://www.example-brand.com   # 선택
