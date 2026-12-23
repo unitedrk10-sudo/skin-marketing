@@ -61,7 +61,7 @@ text_social:
     mode: api          # api = Threads API (무료, THREADS_ACCESS_TOKEN — 없으면 작성 링크) | intent
     max_chars: 500
 
-topics_per_week: 8        # 주제 후보 8개 (유형마다 2개) → 유형마다 1편 골라 주 4편 게시 (2026-11-26 화요일 칸 추가, 전엔 6개·3편)
+topics_per_week: 10       # 주제 후보 10개 (유형마다 2개, 시술 × 여행 4개) → 요일마다 1편 골라 주 5편 게시 (2026-12-24 목요일 칸 추가, 전엔 8개·4편)
 # 주제 후보 유형별 개수 (합 = topics_per_week). 유형 안에서는 수요 점수 순, 모자라면 다른 유형으로 채운다.
 topic_quota:
 # 2026-11-10 운영자 결정: 시술·여행·화장품 주 1편씩 고정 — 게시 요일도 유형별로 고정 (site.yaml publish_schedule.slots: 월 info · 화 병원 이용 · 수 여행 · 금 화장품)
@@ -71,9 +71,10 @@ topic_quota:
   before_you_book:        # 한국 병원 이용·확인법 → 화요일 (2026-11-26 개편 docs/site-revamp-plan.md: 간판·전문의, 상담, 누가 시술, 견적 — 순위·추천 없이)
     axes: [how_to]
     count: 2
-  procedure_travel:       # 시술 × 여행 → 수요일
+  procedure_travel:       # 시술 × 여행 → 수·목요일 주 2편 (2026-12-24 운영자 결정: 행사로 시의성 1편 + 일반 여행 1편)
     axes: [procedure_travel]
-    count: 2
+    count: 4
+    events: 2               # 후보 4개 중 행사 주제 2개 + 일반 여행 2개 (한쪽이 모자라면 다른 쪽으로 — 01_topics.pick)
   skincare:               # 올리브영 화장품 (성분 기준, 제휴 링크는 코드가 붙인다 — pipeline/affiliates.py) → 금요일
     axes: [skincare]
     count: 2
