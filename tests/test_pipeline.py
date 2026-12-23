@@ -906,12 +906,17 @@ def test_caution_findings_are_fixed_once_before_human_review(env):
         {"severity": "major", "where": "blog", "quote": "It uses polynucleotides", "issue": "adds a detail", "suggestion": "cut"}],
         "overall": "x"}
     path = common.content_dir("drafts") / make_draft(env)
+    env.responses["write"] = {"shortform": script(), "blog": blog(f"It is a polynucleotide injection [F1]. Results vary; ask a licensed doctor.\n\n{DISCLOSURE}")}
     result = review_mod.review_with_regeneration(path, fetch=ok_fetch)
     fixes = [p for stage, p in env.calls if stage == "write" and "REVIEW FINDINGS" in p]
     assert len(fixes) == 1  # ⚠️ 지적 → 자동 수정 1회만 (고친 뒤에도 남으면 사람에게)
     assert "adds a detail" in fixes[0] and "quoted: It uses polynucleotides" in fixes[0]
     draft = common.load_draft(path)
     assert draft["autofixed"] == 1 and draft["revisions"][-1]["kind"] == "fix"
+    fixed = draft["revisions"][-1]  # 무엇을 왜 고쳤는지 기록
+    assert fixed["findings"][0]["quote"] == "It uses polynucleotides" and "adds a detail" in fixed["findings"][0]["why"]
+    assert fixed["changes"] == [{"before": "It uses polynucleotides [F1]. Results vary; ask a licensed doctor.",
+                                 "after": "It is a polynucleotide injection [F1]. Results vary; ask a licensed doctor."}]
     assert result["grade"] == "caution" and common.load_review(path) == result  # 고친 버전으로 다시 검수
     human_mod.list_message("drafts")
     assert "🛠 검수 지적 1건 자동 수정" in human_mod.draft_messages("drafts")[0]
