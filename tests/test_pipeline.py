@@ -1138,6 +1138,26 @@ def test_neutral_draft_mentioning_sponsor_is_blocked(env, tmp_path):
     assert any("중립 글에 스폰서 병원 노출" in m for m in msgs)
 
 
+def test_event_topics_alternate_with_general_travel(env, monkeypatch):
+    ev = {"name": "Rink", "start": "2026-12-01", "end": "2027-01-31", "source": "https://visitseoul.net/r"}
+    topic = lambda i, title, **kw: {"id": f"bank-{i}", "axis": "procedure_travel", "title": title, "angle": "a",
+                                    "why_now": "w", "checked": True, **kw}
+    monkeypatch.setattr(topics_mod, "seed_topics", lambda: [
+        topic("rink", "Ice rink after Botox", event=ev, wave=1),
+        topic("flight", "Flying home after Botox"), topic("drink", "Alcohol after Botox")])
+    picks = lambda week: [t["title"] for t in topics_mod.from_seed(week, 2)["topics"]]
+    assert topics_mod.rest_groups("2026-W50") == set()
+    assert "Ice rink after Botox" in picks("2026-W50")                          # 행사 주제가 앞 (+0.2)
+    last = common.content_dir("approved") / "2026-W49-05-market"
+    common.save_json(last / "draft.json", {"id": last.name, "week": "2026-W49",
+                                           "topic": {"axis": "procedure_travel", "title": "Market", "event": ev}})
+    assert topics_mod.rest_groups("2026-W50") == {"procedure_travel"}
+    assert picks("2026-W50") == ["Flying home after Botox", "Alcohol after Botox"]  # 지난주가 행사 글이면 일반 여행 먼저
+    rink = next(t for t in topics_mod.from_seed("2026-W50", 3)["topics"] if t["title"] == "Ice rink after Botox")
+    assert "이번 주는 일반 여행 먼저" in rink["demand"]["reason"]              # 일반 주제가 모자랄 때만 나온다
+    assert topics_mod.rest_groups("2026-W51") == set()                         # 그다음 주는 다시 행사 가능
+
+
 def test_neutral_draft_mentioning_related_business_is_blocked(env, tmp_path):
     import yaml
     (tmp_path / "sponsors.yaml").write_text(yaml.safe_dump(

@@ -269,6 +269,13 @@ def used_seed_ids() -> set[str]:
     return {i for i in drafted if i} | {i for i, n in offered.items() if n >= 2}
 
 
+def rest_groups(week: str) -> set[str]:
+    """지난주 글이 행사 주제였던 칸 — 그 주는 일반 여행 주제를 먼저 낸다 (행사로 시의성, 일반 여행도 같이: 2026-12-23 운영자 결정)."""
+    prev = iso_week(week_range(week)[0] - timedelta(days=7))
+    drafts = (load_draft(d) for state in STATES[1:] if state != "rejected" for d in draft_dirs(state))
+    return {group_of(d["topic"]) for d in drafts if d.get("week") == prev and (d.get("topic") or {}).get("event")}
+
+
 def annotate(topics: list[dict], tables: dict[str, dict[str, dict]], bonus: dict[int, float] | None = None) -> list[dict]:
     """주제마다 수요 점수·근거를 붙이고 점수 순으로 정렬한다 (bonus: 주제 index → 가산점)."""
     for i, t in enumerate(topics):
@@ -339,12 +346,17 @@ def from_seed(week: str, count: int, tables: dict[str, dict[str, dict]] | None =
     bonus = {i: WAVE_BONUS.get(wave[t["seed_id"]], 0) + (PIN_BONUS if t["seed_id"] in pinned else 0)
              + (EVENT_BONUS if t.get("event") else 0) for i, t in enumerate(candidates)}  # 기간 있는 행사는 지금 아니면 못 씀
     ranked = annotate(candidates, tables, bonus)
+    rest = rest_groups(week)
+    resting = lambda t: bool(t.get("event")) and t["seed_id"] not in pinned and group_of(t) in rest
     for t in ranked:
         if t.get("event"):
             t["demand"]["reason"] += f" · 🗓 기간 한정 +{EVENT_BONUS}"
+        if resting(t):
+            t["demand"]["reason"] += " · 지난주 이 칸이 행사 글 — 이번 주는 일반 여행 먼저"
         if t["seed_id"] in pinned:
             t["demand"]["reason"] += " · 📌 운영자 지정"
             t["demand"]["pinned"] = True
+    ranked.sort(key=resting)  # 행사·일반 여행 번갈아: 쉬는 칸의 행사 주제는 뒤로 (일반 주제가 모자랄 때만 나온다, 점수 순은 유지)
     return {"week": week, "created_at": now_iso(), "model": "seed", "grounding_urls": [],
             "topics": pick(ranked, count)}
 
