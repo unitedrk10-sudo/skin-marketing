@@ -254,7 +254,7 @@ def pixabay_photo(query: str, out: Path, orientation: str = "vertical", require:
         hits = json.load(_get(url, 30)).get("hits", [])
         for hit in hits:
             tags = {t.strip() for t in hit.get("tags", "").lower().split(",")}
-            if tags & NO_TAGS or (require and not {w for t in tags for w in t.split()} & require):
+            if tags & NO_TAGS or (require and not {w for t in tags for w in re.findall(r"[a-z]+", t)} & require):  # "south-korea" 도
                 continue
             out.write_bytes(_get(hit["largeImageURL"], 60).read())
             return {"source": "pixabay", "query": query, "id": hit["id"], "page": hit.get("pageURL", ""),
