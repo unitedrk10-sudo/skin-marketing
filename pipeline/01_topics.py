@@ -49,7 +49,7 @@ CHECK_CHUNK = 6                 # Claude 교차 검증 한 번에 볼 주제 수
 EVENT_LEAD_DAYS = 30            # 행사 주제는 시작 30일 전부터 (여행 계획은 미리 한다)
 EVENT_MIN_LEFT = 3              # 끝나기 3일 전 주까지만
 EVENT_BONUS = 0.2               # 기간 한정 행사는 지금 아니면 못 쓴다 — 조금 앞으로
-WEEK_MIN = 2                   # 주간 선정 직전: 유형마다 후보 2개가 안 되면 그 유형만 바로 조사
+WEEK_MIN = 2                   # 주간 선정 직전: 유형마다 후보 2개(시술 × 여행은 4개)가 안 되면 그 유형만 바로 조사
 # 보충이 실패하면 후보를 보내지 않고 보류 → 워커가 다시 시도해 채워지면 보낸다 (2026-11-29 운영자 결정).
 RETRY_MIN = {"limit": 30, "auth": 30, "llm": 30, "setup": 120, "bug": 120}
 SEND_ANYWAY_DAYS, SEND_ANYWAY_HOUR = 3, 9  # 게시 주 월요일 3일 전(금) 09시까지 못 고치면 있는 후보로 (주말 검수 일정)
@@ -199,10 +199,12 @@ def refill(target: int) -> list[str]:
 def research(target: int) -> list[dict]:
     """유형마다 낼 수 있는 주제가 target 개 미만이면 모자란 만큼 Gemini 로 조사해 주제 은행에 더한다 (검증 전)."""
     have = unused_by_group()
-    need = {name: (axes, target - have[name]) for name, axes, _ in quota(8) if have[name] < target}
+    channels = load_yaml("channels.yaml")
+    # 유형마다 target 개, 후보가 그보다 많은 유형(시술 × 여행 4개, 2026-12-24)은 그 후보 수만큼
+    need = {name: (axes, k - have[name]) for name, axes, n in quota(int(channels.get("topics_per_week") or 8))
+            if have[name] < (k := max(target, n))}
     if not need:
         return []
-    channels = load_yaml("channels.yaml")
     known = recent_titles() + [s["title"] for s in seed_topics()]
     text = prompt(
         "topic_research",
@@ -269,12 +271,6 @@ def used_seed_ids() -> set[str]:
     return {i for i in drafted if i} | {i for i, n in offered.items() if n >= 2}
 
 
-def rest_groups(week: str) -> set[str]:
-    """지난주 글이 행사 주제였던 칸 — 그 주는 일반 여행 주제를 먼저 낸다 (행사로 시의성, 일반 여행도 같이: 2026-12-23 운영자 결정)."""
-    prev = iso_week(week_range(week)[0] - timedelta(days=7))
-    drafts = (load_draft(d) for state in STATES[1:] if state != "rejected" for d in draft_dirs(state))
-    return {group_of(d["topic"]) for d in drafts if d.get("week") == prev and (d.get("topic") or {}).get("event")}
-
 
 def annotate(topics: list[dict], tables: dict[str, dict[str, dict]], bonus: dict[int, float] | None = None) -> list[dict]:
     """주제마다 수요 점수·근거를 붙이고 점수 순으로 정렬한다 (bonus: 주제 index → 가산점)."""
@@ -318,8 +314,16 @@ def pick(topics: list[dict], count: int) -> list[dict]:
             per[focus] += 1
             n -= 1
 
-    for _name, axes, n in quota(count):
-        take([t for t in topics if t.get("axis") in axes], n)
+    split = {name: int(g.get("events") or 0) for name, g in (load_yaml("channels.yaml").get("topic_quota") or {}).items()}
+    for name, axes, n in quota(count):
+        pool = [t for t in topics if t.get("axis") in axes]
+        if split.get(name):  # 행사 주제 events 개 + 일반 나머지, 한쪽이 모자라면 다른 쪽으로 (2026-12-24 시술 × 여행 주 2편 = 행사 1 + 일반 1)
+            start = len(picked)
+            take([t for t in pool if t.get("event")], min(split[name], n))
+            take([t for t in pool if not t.get("event")], n - (len(picked) - start))
+            take(pool, n - (len(picked) - start))
+        else:
+            take(pool, n)
     take(topics, count - len(picked))                 # 한 유형 후보가 모자라면 다른 유형으로
     take(topics, count - len(picked), limit=False)    # 그래도 모자라면 같은 시술·관광지 제한 없이
     return sorted(picked, key=lambda t: -t["demand"]["score"])
@@ -346,17 +350,12 @@ def from_seed(week: str, count: int, tables: dict[str, dict[str, dict]] | None =
     bonus = {i: WAVE_BONUS.get(wave[t["seed_id"]], 0) + (PIN_BONUS if t["seed_id"] in pinned else 0)
              + (EVENT_BONUS if t.get("event") else 0) for i, t in enumerate(candidates)}  # 기간 있는 행사는 지금 아니면 못 씀
     ranked = annotate(candidates, tables, bonus)
-    rest = rest_groups(week)
-    resting = lambda t: bool(t.get("event")) and t["seed_id"] not in pinned and group_of(t) in rest
     for t in ranked:
         if t.get("event"):
             t["demand"]["reason"] += f" · 🗓 기간 한정 +{EVENT_BONUS}"
-        if resting(t):
-            t["demand"]["reason"] += " · 지난주 이 칸이 행사 글 — 이번 주는 일반 여행 먼저"
         if t["seed_id"] in pinned:
             t["demand"]["reason"] += " · 📌 운영자 지정"
             t["demand"]["pinned"] = True
-    ranked.sort(key=resting)  # 행사·일반 여행 번갈아: 쉬는 칸의 행사 주제는 뒤로 (일반 주제가 모자랄 때만 나온다, 점수 순은 유지)
     return {"week": week, "created_at": now_iso(), "model": "seed", "grounding_urls": [],
             "topics": pick(ranked, count)}
 
@@ -399,24 +398,38 @@ def booked(week: str) -> dict[str, tuple[date, str]]:
 
 def telegram_message(week: str, topics: list[dict]) -> str:
     """요일마다 후보 2개 중 하나를 고르는 형식 (2026-11-26). 번호는 저장된 목록 순서 그대로.
-    이미 글이 배정된 요일은 그 글을 보여 주고 고르지 않아도 된다고 알린다 (2026-12-03)."""
-    days = {g: d for d, g in day_slots()}
+    이미 글이 배정된 요일은 그 글을 보여 주고 고르지 않아도 된다고 알린다 (2026-12-03).
+    한 유형이 두 요일이면(시술 × 여행 수·목, 2026-12-24) 그 유형에서 빈 요일 수만큼 고른다 — 행사 1 + 일반 1."""
+    days: dict[str, list[str]] = {}
+    for d, g in day_slots():
+        days.setdefault(g, []).append(d)
     filled = booked(week)
-    firsts = [g for g in dict.fromkeys(group_of(t) for t in topics) if days.get(g) not in filled]
-    example = ",".join(str(next(n for n, x in enumerate(topics, 1) if group_of(x) == g)) for g in firsts)
-    lines = [f"[{week} 주제 후보 {len(topics)}건] 요일마다 하나씩 번호로 골라주세요 (예: {example})"]
+    example = []
+    for g in dict.fromkeys(group_of(t) for t in topics):
+        nums = [n for n, x in enumerate(topics, 1) if group_of(x) == g]
+        k = sum(d not in filled for d in days[g]) if g in days else 1
+        events = [n for n in nums if topics[n - 1].get("event")]
+        general = [n for n in nums if not topics[n - 1].get("event")]
+        example += nums[:k] if k == 1 else sorted(list(dict.fromkeys(events[:1] + general[:1] + nums))[:k])
+    lines = [f"[{week} 주제 후보 {len(topics)}건] 요일마다 하나씩 번호로 골라주세요 (예: {','.join(map(str, example))})"]
     head = None
     for i, t in enumerate(topics, 1):
         g = group_of(t)
-        if (g, days.get(g)) != head:
-            head = (g, days.get(g))
+        if g != head:
+            head = g
             nums = [n for n, x in enumerate(topics, 1) if group_of(x) == g]
-            label = f"{days[g]}요일 · {GROUP_KO.get(g, g)}" if g in days else "요일 칸 없음"
-            pick = f"{' / '.join(map(str, nums))} 중 하나" if len(nums) > 1 else f"{nums[0]}번 (후보 1개)"
+            own = days.get(g, [])
+            k = max(sum(d not in filled for d in own), 1)
+            label = f"{'·'.join(own)}요일 · {GROUP_KO.get(g, g)}" if own else "요일 칸 없음"
+            pick = (f"{' / '.join(map(str, nums))} 중 {'하나' if k == 1 else f'{k}개'}" if len(nums) > 1
+                    else f"{nums[0]}번 (후보 1개)")
+            if k > 1 and any(topics[n - 1].get("event") for n in nums):
+                pick += " — 🗓 행사 1 + 일반 1"
             lines.append(f"\n📅 {label} — {pick}")
-            if days.get(g) in filled:
-                day, title = filled[days[g]]
-                lines.append(f"   ✅ {day.month}/{day.day} 이미 배정: {title} — 이 요일은 고르지 않아도 됩니다 (고르면 그다음 빈 {days[g]}요일로)")
+            for d in own:
+                if d in filled:
+                    day, title = filled[d]
+                    lines.append(f"   ✅ {day.month}/{day.day} 이미 배정: {title} — 이 요일은 고르지 않아도 됩니다 (고르면 그다음 빈 {d}요일로)")
         price = (" 💲가격" if t["has_price"] else "") + (" 📚원출처 있음" if t.get("answered_elsewhere") else "")
         d = t.get("demand")
         shown = d["score"] - PIN_BONUS if d and d.get("pinned") else (d or {}).get("score", 0)  # 지정 가산점은 순서용 — 수요 표시에선 뺀다
@@ -432,7 +445,7 @@ GROUP_KO = {"info": "시술 정보", "before_you_book": "병원 이용법", "pro
 def schedule_hint() -> str:
     """주제 후보 끝 안내 — 게시 요일·편수는 site.yaml publish_schedule 에서 (2026-11-26 화요일 칸 추가로 주 4편)."""
     days = [d.lower()[:3] for d in ((load_yaml("site.yaml").get("publish_schedule") or {}).get("days") or ["mon", "wed", "fri"])]
-    return (f"📅 다음 주 블로그 {'·'.join(DAY_KO.get(d, d) for d in days)} {len(days)}편 — 유형마다 1개씩 {len(days)}개 골라 "
+    return (f"📅 다음 주 블로그 {'·'.join(DAY_KO.get(d, d) for d in days)} {len(days)}편 — 요일마다 1개씩 {len(days)}개 골라 "
             "주시면 금요일까지 초안이 오고, 주말에 검수하면 요일 칸에 맞춰 올라갑니다.")
 
 

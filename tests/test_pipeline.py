@@ -1138,24 +1138,26 @@ def test_neutral_draft_mentioning_sponsor_is_blocked(env, tmp_path):
     assert any("중립 글에 스폰서 병원 노출" in m for m in msgs)
 
 
-def test_event_topics_alternate_with_general_travel(env, monkeypatch):
+def test_travel_candidates_split_events_and_general(env, monkeypatch):
+    # 2026-12-24: 시술 × 여행 주 2편 = 행사 1 + 일반 1 — 후보 4개 중 행사 2 + 일반 2, 한쪽이 모자라면 다른 쪽으로
     ev = {"name": "Rink", "start": "2026-12-01", "end": "2027-01-31", "source": "https://visitseoul.net/r"}
     topic = lambda i, title, **kw: {"id": f"bank-{i}", "axis": "procedure_travel", "title": title, "angle": "a",
                                     "why_now": "w", "checked": True, **kw}
-    monkeypatch.setattr(topics_mod, "seed_topics", lambda: [
-        topic("rink", "Ice rink after Botox", event=ev, wave=1),
-        topic("flight", "Flying home after Botox"), topic("drink", "Alcohol after Botox")])
-    picks = lambda week: [t["title"] for t in topics_mod.from_seed(week, 2)["topics"]]
-    assert topics_mod.rest_groups("2026-W50") == set()
-    assert "Ice rink after Botox" in picks("2026-W50")                          # 행사 주제가 앞 (+0.2)
-    last = common.content_dir("approved") / "2026-W49-05-market"
-    common.save_json(last / "draft.json", {"id": last.name, "week": "2026-W49",
-                                           "topic": {"axis": "procedure_travel", "title": "Market", "event": ev}})
-    assert topics_mod.rest_groups("2026-W50") == {"procedure_travel"}
-    assert picks("2026-W50") == ["Flying home after Botox", "Alcohol after Botox"]  # 지난주가 행사 글이면 일반 여행 먼저
-    rink = next(t for t in topics_mod.from_seed("2026-W50", 3)["topics"] if t["title"] == "Ice rink after Botox")
-    assert "이번 주는 일반 여행 먼저" in rink["demand"]["reason"]              # 일반 주제가 모자랄 때만 나온다
-    assert topics_mod.rest_groups("2026-W51") == set()                         # 그다음 주는 다시 행사 가능
+    events = [topic(f"e{i}", f"Event {i} after Botox", event=ev, wave=1) for i in range(3)]
+    general = [topic(f"g{i}", f"Trip {i} after a laser") for i in range(3)]
+    others = [{**topic(f"{a}{i}", f"{a} topic {i}"), "axis": a} for a in ("procedure", "how_to", "skincare") for i in range(2)]
+    monkeypatch.setattr(topics_mod, "seed_topics", lambda: events + general + others)
+    travel = lambda: [t for t in topics_mod.from_seed("2026-W50", 10)["topics"] if t["axis"] == "procedure_travel"]
+    kinds = Counter(bool(t.get("event")) for t in travel())
+    assert kinds == {True: 2, False: 2}                                          # 행사가 점수로 앞서도 2개까지만
+    topics = topics_mod.by_day(topics_mod.from_seed("2026-W50", 10)["topics"])
+    msg = topics_mod.telegram_message("2026-W50", topics)
+    assert "중 2개 — 🗓 행사 1 + 일반 1" in msg
+    example = [int(n) for n in msg.split("(예: ")[1].split(")")[0].split(",")]
+    trip = [topics[n - 1] for n in example if topics[n - 1]["axis"] == "procedure_travel"]
+    assert sorted(bool(t.get("event")) for t in trip) == [False, True]           # 예시도 행사 1 + 일반 1
+    monkeypatch.setattr(topics_mod, "seed_topics", lambda: events[:1] + general + others)
+    assert Counter(bool(t.get("event")) for t in travel()) == {True: 1, False: 3}  # 행사가 모자라면 일반으로 채운다
 
 
 def test_neutral_draft_mentioning_related_business_is_blocked(env, tmp_path):
@@ -1829,11 +1831,11 @@ def test_travel_topics_compete_on_attraction_demand(env):
 
 
 def test_weekly_topics_follow_axis_quota(env):
-    week = topics_mod.from_seed("2026-W40", 8)
+    week = topics_mod.from_seed("2026-W40", 10)
     axes = Counter(t["axis"] for t in week["topics"])
-    assert len(week["topics"]) == 8 and axes["procedure_travel"] == 2 and axes["skincare"] == 2  # 2026-11-10: 유형마다 2개 후보
+    assert len(week["topics"]) == 10 and axes["procedure_travel"] == 4 and axes["skincare"] == 2  # 2026-12-24: 시술 × 여행 4개 (주 2편)
     assert axes["how_to"] == 2                                                   # 2026-11-26: 화요일 "Before you book" 칸
-    assert topics_mod.schedule_hint().startswith("📅 다음 주 블로그 월·화·수·금 4편 — 유형마다 1개씩 4개")
+    assert topics_mod.schedule_hint().startswith("📅 다음 주 블로그 월·화·수·목·금 5편 — 요일마다 1개씩 5개")
     scores = [t["demand"]["score"] for t in week["topics"]]
     assert scores == sorted(scores, reverse=True)  # 메시지는 수요 점수 순
 
@@ -1844,10 +1846,10 @@ def test_quota_fills_from_other_groups_when_short():
     picked = topics_mod.pick(topics, 6)
     assert [t["title"] for t in picked] == ["p0", "p1", "p2", "p3", "p4", "t"]  # 여행 1개뿐 → 시술로 채움
     info = topics_mod.quota(8)[0][1]
-    assert topics_mod.quota(12) == [("info", info, 3), ("before_you_book", ["how_to"], 3), ("procedure_travel", ["procedure_travel"], 3),
-                                    ("skincare", ["skincare"], 3)]
+    assert topics_mod.quota(12) == [("info", info, 3), ("before_you_book", ["how_to"], 2), ("procedure_travel", ["procedure_travel"], 5),
+                                    ("skincare", ["skincare"], 2)]
     assert [k for *_, k in topics_mod.quota(3)] == [1, 1, 1, 0]                   # 모자라면 앞 그룹부터 — 시술 정보가 0이 되지 않게
-    assert [k for *_, k in topics_mod.quota(6)] == [2, 2, 1, 1]
+    assert [k for *_, k in topics_mod.quota(6)] == [1, 1, 3, 1]
 
 
 
@@ -5144,9 +5146,11 @@ def test_affiliate_rules_and_first_posts_go_to_a_person(env, monkeypatch):
 
 def test_publish_slots_fix_one_type_per_weekday(env, monkeypatch):
     assert common.load_yaml("site.yaml")["publish_schedule"]["slots"] == {"mon": "info", "tue": "before_you_book",
-                                                                          "wed": "procedure_travel", "fri": "skincare"}
-    monkeypatch.setattr(site_mod, "publish_schedule", lambda: {"days": [0, 1, 2, 4], "hour": 7,
-                                                              "slots": {0: "info", 1: "before_you_book", 2: "procedure_travel", 4: "skincare"}})
+                                                                          "wed": "procedure_travel", "thu": "procedure_travel",
+                                                                          "fri": "skincare"}
+    monkeypatch.setattr(site_mod, "publish_schedule", lambda: {"days": [0, 1, 2, 3, 4], "hour": 7,
+                                                              "slots": {0: "info", 1: "before_you_book", 2: "procedure_travel",
+                                                                        3: "procedure_travel", 4: "skincare"}})
     monkeypatch.setattr(site_mod, "now_kst", lambda: datetime(2026, 11, 14, 11, 0, tzinfo=site_mod.KST))   # 토요일
     _skincare("2026-W47-03-sk", created="2026-11-13T00:00:00+00:00")
     _published("2026-W47-01-proc", live=False)
@@ -5155,12 +5159,15 @@ def test_publish_slots_fix_one_type_per_weekday(env, monkeypatch):
     _skincare("2026-W47-04-sk2", created="2026-11-13T02:00:00+00:00")
     path, draft = _skincare("2026-W47-05-byb", created="2026-11-13T03:00:00+00:00")
     common.save_json(path / "draft.json", {**draft, "content_type": "how_to"})
+    path, draft = _skincare("2026-W47-06-trip2", created="2026-11-13T04:00:00+00:00")
+    common.save_json(path / "draft.json", {**draft, "content_type": "procedure_travel"})
     site_mod.collect_posts()
     sched = common.load_json(site_mod.schedule_file())
     assert {k: v["date"] for k, v in sched.items()} == {
         "2026-W47-01-proc": "2026-11-16", "2026-W47-02-trip": "2026-11-18",
         "2026-W47-03-sk": "2026-11-20", "2026-W47-04-sk2": "2026-11-27",                   # 화장품 둘째 편은 다음 주 금요일
-        "2026-W47-05-byb": "2026-11-17"}                                                    # 이용 가이드는 화요일 (2026-11-26)
+        "2026-W47-05-byb": "2026-11-17",                                                    # 이용 가이드는 화요일 (2026-11-26)
+        "2026-W47-06-trip2": "2026-11-19"}                                                  # 여행 둘째 편은 목요일 (2026-12-24)
     assert site_mod.slot_group({"content_type": "sponsored", "sponsor": {"id": "g"}}) is None
 
 
@@ -5421,21 +5428,22 @@ def test_new_weekday_slot_starts_on_its_date(env, monkeypatch):
 
 def test_topic_message_groups_candidates_by_weekday(env):
     # 2026-11-26: 요일마다 후보 2개 중 하나 — 번호 = 저장 순서
-    topics = topics_mod.by_day(topics_mod.from_seed("2026-W50", 8)["topics"])
+    topics = topics_mod.by_day(topics_mod.from_seed("2026-W50", 10)["topics"])
     groups = [topics_mod.group_of(t) for t in topics]
     assert groups == sorted(groups, key=["info", "before_you_book", "procedure_travel", "skincare"].index)
     msg = topics_mod.telegram_message("2026-W50", topics)
     assert "📅 월요일 · 시술 정보 — 1 / 2 중 하나" in msg and "📅 화요일 · 병원 이용법 — 3 / 4 중 하나" in msg
-    assert msg.index("화요일") < msg.index("수요일") < msg.index("금요일")
+    assert "📅 수·목요일 · 시술 × 여행 — 5 / 6 / 7 / 8 중 2개" in msg                  # 2026-12-24: 여행은 두 칸에서 2개
+    assert msg.index("화요일") < msg.index("수·목요일") < msg.index("금요일")
     assert msg.split("📅 화요일")[1].split("\n")[1].startswith("3. ")
-    assert "(예: 1,3,5,7)" in msg
+    assert "(예: 1,3,5,6,9)" in msg
     one = topics_mod.telegram_message("2026-W50", [t for t in topics if topics_mod.group_of(t) != "skincare"] + topics[-1:])
-    assert "7번 (후보 1개)" in one
+    assert "9번 (후보 1개)" in one
     # 2026-12-03: 앞 주 글이 밀려 와 이미 찬 요일은 그 글을 보여 주고 예시 번호에서 뺀다
     common.save_json(site_mod.schedule_file(), {"2026-W49-02-x": {"date": "2026-12-07", "at": "2026-12-07T07:00:00+09:00"},
                                                 "2026-W49-03-y": {"date": "2026-12-01", "at": "2026-12-01T07:00:00+09:00"}})
     msg = topics_mod.telegram_message("2026-W50", topics)
-    assert "✅ 12/7 이미 배정: 2026-W49-02-x — 이 요일은 고르지 않아도 됩니다" in msg and "(예: 3,5,7)" in msg
+    assert "✅ 12/7 이미 배정: 2026-W49-02-x — 이 요일은 고르지 않아도 됩니다" in msg and "(예: 3,5,6,9)" in msg
     assert msg.count("이미 배정") == 1                                              # 다른 주 글은 안 나온다
 
 
