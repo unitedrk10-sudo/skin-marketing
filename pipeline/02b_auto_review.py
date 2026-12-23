@@ -55,7 +55,7 @@ FACT_REF = re.compile(r"\[(F\d+)\]")
 
 @dataclass
 class Finding:
-    check: str  # rules | sources | cross
+    check: str  # rules | sources | cross | style (문장으로 고칠 규칙 — 자동 수정 대상)
     severity: str  # block | caution | pending | info
     message: str
     quote: str = ""
@@ -104,6 +104,10 @@ INSTITUTION = re.compile(r"\b(?:Academy|Association|Society|Journal|College|Inst
 # 시술 × 여행 글의 날짜별 일정에는 시술 다음 날 관찰일이 있어야 한다 (_rules "observation day")
 ITINERARY = re.compile(r"\bday\s*[1-9]\b", re.I)
 OBSERVATION_DAY = re.compile(r"observation[\s-]day", re.I)
+# "출처에 없다" 문장 — 섹션마다 되풀이돼 읽기 힘들었다 (2026-12-23 평가: 한 글에 최대 8번). 글당 한 번만, 넘치면 자동 수정으로 모은다
+SOURCE_GAP = re.compile(r"[^.!?\n]*\b(?:none of (?:the|our) sources|no source we (?:found|used)|(?:the |our )?sources?"
+                        r"(?: we (?:found|used|checked|reviewed|read))?(?: here| above| listed)?\s+"
+                        r"(?:don['’]t|do not|didn['’]t|did not|doesn['’]t|does not))\b[^.!?\n]*[.!?]?", re.I)
 
 # 화장품 글(content_type: skincare) 전용 — 의약품으로 오인될 표현 (화장품법 §13①1)
 COSMETIC_PATTERNS = re.compile(
@@ -292,6 +296,12 @@ def check_rules(draft: dict, banned: list[tuple[str, re.Pattern]] | None = None)
                 findings.append(Finding("rules", "block", f"[{where}] 화장품을 의약품처럼 표현 (화장품법 §13): '{m.group(0)}'",
                                         _snippet(text, m)))
         findings += check_affiliate_products(draft)
+
+    gaps = [m.group(0).strip() for m in SOURCE_GAP.finditer(texts["blog"])]
+    if len(gaps) > 1:
+        findings.append(Finding("style", "caution", f"[blog] '출처에 없다' 문장 {len(gaps)}번 — Say what the sources don't cover "
+                                "only once: merge these into one sentence where a reader would expect it and delete the others",
+                                " / ".join(gaps)))
 
     if draft.get("content_type") == "procedure_travel" and ITINERARY.search(texts["blog"]) \
             and not OBSERVATION_DAY.search(texts["blog"]):
@@ -517,7 +527,8 @@ def fixable(result: dict) -> list[dict]:
     """문장을 고쳐 해결할 수 있는 ⚠️ 지적: 교차 검수 지적, 출처 근거 약함·출처에 없는 주장.
     (PDF·접속 차단·병원 사이트 출처처럼 문장으로 못 고치는 것은 사람에게)"""
     return [f for f in result["findings"] if f["severity"] in ("caution", "block")
-            and (f["check"] == "cross" or (f["check"] == "sources" and ("근거 약함" in f["message"] or "출처에 없는" in f["message"])))]
+            and (f["check"] in ("cross", "style")
+                 or (f["check"] == "sources" and ("근거 약함" in f["message"] or "출처에 없는" in f["message"])))]
 
 
 def review_with_regeneration(path: Path, fetch=fetch_page) -> dict:

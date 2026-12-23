@@ -544,6 +544,7 @@ filter:saturate(.85)}
 .side ol{padding:0;margin:0 0 30px;list-style:none;border-left:1px solid var(--line)}
 a.how{font-size:13px;color:var(--sage);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 .toc summary{list-style:none;cursor:pointer}.toc summary::-webkit-details-marker{display:none}
+.revised{font-size:12px;color:var(--muted);margin:28px 0 0}
 .short{background:var(--sand);border-radius:4px;padding:22px 26px;margin:0 0 32px}.short .label{margin-bottom:8px}.short p:last-child{margin-bottom:0}
 .side li a{display:block;padding:7px 0 7px 16px;color:#4c524f}.side li a:hover{color:var(--ink)}
 .doc{background:var(--sand);border-radius:4px;padding:16px 18px;font-size:13.5px;color:#5a605d}.doc b{color:var(--ink)}
@@ -1135,6 +1136,7 @@ def glance_html(draft: dict, sources: list[dict]) -> str:
 
 
 SHORT_ANSWER_SINCE = "2026-11-21"  # 도입부에서 질문에 바로 답하라는 작성 규칙이 생긴 날 — 그 전 글의 도입부는 상자에 넣지 않는다
+REFRESH_KIND = "refresh"  # 2026-12-23 게시 글 일괄 개정(일회성 예외) — 그때 도입부를 짧은 답으로 고친 글도 상자에 넣는다
 # 목차는 넓은 화면에선 펼치고 휴대폰에선 접는다 (스크립트가 안 돌면 펼친 채로)
 TOC_SCRIPT = ('<script>(function(){var d=document.currentScript.previousElementSibling;'
               'if(d&&window.matchMedia&&matchMedia("(max-width:760px)").matches)d.open=false})()</script>')
@@ -1142,7 +1144,8 @@ TOC_SCRIPT = ('<script>(function(){var d=document.currentScript.previousElementS
 
 def short_answer(draft: dict) -> bool:
     """도입부를 "Short answer" 상자로 보일 글 (개편 C1, 2026-12-23) — 표시만 바뀌고 본문은 그대로. 스폰서 글은 맨 앞이 광고 표시라 제외."""
-    return not draft.get("sponsor") and (draft.get("created_at") or "")[:10] >= SHORT_ANSWER_SINCE
+    return not draft.get("sponsor") and ((draft.get("created_at") or "")[:10] >= SHORT_ANSWER_SINCE
+                                         or any(r.get("kind") == REFRESH_KIND for r in draft.get("revisions") or []))
 
 
 def read_minutes(md: str) -> int:
@@ -1277,7 +1280,8 @@ please consult a licensed doctor before any treatment.</div></aside>
 {route_ad_html(cfg, ad_sponsor, ad_url)}
 {site_links.related_html(post, posts, pages) if posts else ""}
 {"" if sponsor else waitlist_html(cfg, f"/{post['slug']}/")}
-<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section></article></div>{geo_ad_script(cfg) if ad_sponsor or "data-geo-ad" in clinic_html else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
+<section class="sources"><h2>Sources</h2><ol>{src_items}</ol></section>
+{f'<p class="revised">Last revised {esc(modified[:10])}</p>' if updated else ""}</article></div>{geo_ad_script(cfg) if ad_sponsor or "data-geo-ad" in clinic_html else ""}{geo_us_script() if "data-geo-us" in buy else ""}"""
     faq = extract_faq(strip_leading_h1(blog["markdown"]))
     return page(cfg, f"{blog.get('title', '')} | {cfg['name']}", body, path=f"/{post['slug']}/",
                 description=blog.get("meta_description", ""), jsonld=post_jsonld(cfg, post, sources, faq),

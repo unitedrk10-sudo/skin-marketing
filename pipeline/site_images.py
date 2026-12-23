@@ -31,6 +31,22 @@ CATEGORY_QUERY = {
 }
 
 
+# 사진 태그 조건 (2026-12-23): 장소 글에 함부르크 크리스마스 마켓·호이안 등불, 화장품 글에 티라미수·청소 스프레이 사진이 왔다.
+# 장소 글은 한국 태그가 있는 사진만, 없으면 서울 풍경. 화장품 글은 화장품 태그가 있는 사진만 ("cream" 은 디저트에도 붙어 뺀다).
+KOREA_TAGS = {"korea", "korean", "seoul", "busan", "jeju", "incheon"}
+COSMETIC_TAGS = {"cosmetics", "cosmetic", "skincare", "lotion", "serum", "sunscreen", "moisturizer", "toiletries"}
+
+
+def tag_rule(draft: dict, query: str) -> tuple[set[str] | None, str]:
+    """(태그에 있어야 할 단어, 맞는 사진이 없을 때 다시 찾을 검색어)"""
+    words = set(query.lower().split())
+    if draft.get("content_type") == "procedure_travel" or words & KOREA_TAGS:
+        return KOREA_TAGS, "seoul city"
+    if draft.get("content_type") == "skincare" or words & (COSMETIC_TAGS | {"cream", "bottle", "bottles"}):
+        return COSMETIC_TAGS, "cosmetics skincare"
+    return None, ""
+
+
 def cache_dir() -> Path:
     return content_dir() / "site" / "images"
 
@@ -52,7 +68,10 @@ def source_photo(draft: dict) -> tuple[Path | None, dict]:
     if own:
         return own, {"source": "library"}
     cache.mkdir(parents=True, exist_ok=True)
-    credit = carousel.pixabay_photo(query_for(draft), manual)
+    query = query_for(draft)
+    require, fallback = tag_rule(draft, query)
+    credit = (carousel.pixabay_photo(query, manual, "horizontal", require)
+              or (fallback and carousel.pixabay_photo(fallback, manual, "horizontal", require)))
     if credit:
         save_json(meta_file, credit)
         return manual, credit

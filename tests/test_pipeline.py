@@ -430,6 +430,40 @@ def rules_for(**kw):
     return [f.message for f in findings], human
 
 
+def test_repeated_source_gap_sentences_go_to_auto_fix():
+    one = f"Pain is mild [F1]. The sources we found don't give pain scores, so ask the clinic.\n\n{DISCLOSURE}"
+    assert rules_for(markdown=one)[0] == []                                          # 한 번은 괜찮다
+    msgs, _ = rules_for(markdown=one + "\n\n## Time\n\nThe sources don't say how long it takes. None of the sources covers bumps.")
+    assert [m for m in msgs if "'출처에 없다' 문장 3번" in m]
+    gap = {"check": "style", "severity": "caution", "message": "x", "quote": "y"}
+    assert review_mod.fixable({"findings": [gap]}) == [gap]                           # 사람에게 보내기 전에 자동 수정으로 모은다
+
+
+def test_cover_photo_needs_korea_tags_for_place_posts(env, monkeypatch, tmp_path):
+    images = importlib.import_module("pipeline.site_images")
+    hits = {"seoul lanterns": [{"id": 1, "tags": "lantern, hoian, vietnam", "largeImageURL": "u1"},
+                               {"id": 2, "tags": "woman, seoul", "largeImageURL": "u2"}],
+            "seoul city": [{"id": 3, "tags": "seoul, south korea, city", "largeImageURL": "u3"}],
+            "cream jar": [{"id": 4, "tags": "tiramisu, dessert, cream", "largeImageURL": "u4"},
+                          {"id": 5, "tags": "cosmetics, cream, jar", "largeImageURL": "u5"}]}
+    asked = []
+
+    def fake_get(url, timeout):
+        import io, urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        if "q" in q:
+            asked.append((q["q"][0], q["orientation"][0]))
+            return io.StringIO(json.dumps({"hits": hits.get(q["q"][0], [])}))
+        return io.BytesIO(b"jpg")
+    monkeypatch.setenv("PIXABAY_API_KEY", "k")
+    monkeypatch.setattr(carousel_mod, "_get", fake_get)
+    place = {"id": "a", "content_type": "procedure_travel", "shortform": {"cover_photo_query": "seoul lanterns"}}
+    assert images.source_photo(place)[1]["id"] == 3                  # 호이안·사람 사진은 건너뛰고 서울 풍경으로
+    assert asked == [("seoul lanterns", "horizontal"), ("seoul city", "horizontal")]
+    cream = {"id": "b", "content_type": "skincare", "shortform": {"cover_photo_query": "cream jar"}}
+    assert images.source_photo(cream)[1]["id"] == 5                  # 디저트 "cream" 은 화장품이 아니다
+
+
 def test_clean_draft_has_no_rule_findings():
     msgs, _ = rules_for()
     assert msgs == []
@@ -3094,6 +3128,14 @@ def test_site_tracks_modified_date_and_pings_indexnow_for_new_and_changed(site_e
     assert "- 수정: https://skinbound.example/what-is-rejuran/" in msg and pinged[-1][0].endswith("/what-is-rejuran/")
     html_ = (site_mod.dist_dir() / "what-is-rejuran" / "index.html").read_text(encoding="utf-8")
     assert "<span>Updated 20" in html_ and '"dateModified": "20' in html_
+    assert html_.index('<p class="revised">Last revised 20') > html_.index("<h2>Sources</h2>")   # 글 끝에 작게 (2026-12-23)
+    assert "Short answer" not in html_                                   # 11/21 전 글의 도입부는 상자에 안 넣는다
+    draft["blog"]["markdown"] = "A short reply.\n\n## Next\n\nMore."
+    draft["revisions"] = [{"at": "2026-12-23T06:00:00+00:00", "note": "일괄 개정", "kind": "refresh"}]
+    common.save_json(path / "draft.json", draft)
+    site_mod.deploy()
+    html_ = (site_mod.dist_dir() / "what-is-rejuran" / "index.html").read_text(encoding="utf-8")
+    assert '<section class="short"><p class="label">Short answer</p><p>A short reply.</p>' in html_   # 개정 때 도입부를 고친 글
     about = (site_mod.dist_dir() / "about" / "index.html").read_text(encoding="utf-8")   # 수정 기록은 About 에도
     assert "Posts changed after they were first published" in about and '<a href="/what-is-rejuran/">' in about
 
