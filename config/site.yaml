@@ -6,7 +6,7 @@ domain: skinboundkorea.com      # 2026-09-28 결정 (skinbound.com 은 도메인
 tagline: Source-backed guides to dermatology procedures in Korea
 description: >-
   Plain-English guides to Korean dermatology procedures for international visitors —
-  how they work, downtime, typical price ranges and trip planning, with a source for every fact.
+  what they feel like, downtime, how to read a clinic quote and trip planning, with a source for every fact.
 language: en
 byline: Skinbound Editorial Team  # 사람 의사·전문의 명의 금지 (자격 오인)
 contact_email: hello@skinboundkorea.com  # 2026-10-10 Cloudflare Email Routing (받기 전용 → 개인 메일로 전달). 소개·개인정보 페이지에 표시
@@ -42,6 +42,7 @@ clinic_directory:               # 여행 글 코스 주변 피부과 목록 (pip
   refresh_days: 30
 clinic_contacts: true          # 등록 외국인환자 유치 기관의 공식 예약·상담 채널 + /clinics/ (pipeline/clinic_contacts.py, 2026-11-30)
                                # — 층화 무작위 검증 통과·휴대전화 앱 열림 확인 뒤 켠다. 문제가 생기면 false 한 줄로 모든 글·페이지에서 내린다
+clinic_doctors: false          # 병원 목록(여행 글·/clinics/)에 심평원 의사 수·전문의 수 (2026-12-23, clinics.doctor_counts) — 미리보기·운영자 확인 뒤 켠다
 route_ads:                      # 중립 여행 글의 코스 광고 카드 (sponsors.yaml route_ad) — 작게·본문 뒤·표시는 분명히
   enabled: true
   hide_in_countries: [KR]       # 해외 대상 광고: 이 나라 방문자에게는 숨김 (의료법 §56②12 국내광고 시비 차단)

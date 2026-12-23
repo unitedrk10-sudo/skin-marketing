@@ -1343,6 +1343,29 @@ def test_site_publishes_only_approved_posts(site_env, tmp_path):
     assert "https://skinbound.example/rejuran/" in (dist / "sitemap.xml").read_text(encoding="utf-8")
     assert "rejuran" in (dist / "llms.txt").read_text(encoding="utf-8")
     assert "Allow: /" in (dist / "robots.txt").read_text(encoding="utf-8")
+    # 개편 2단계 (2026-12-23): 도입부 → Short answer 상자를 요약 상자·본문보다 먼저, 휴대폰에선 목차 접기, 정책 페이지
+    assert '<section class="short"><p class="label">Short answer</p>' in post
+    assert post.index('class="short"') < post.index('<h2 id="faq"')
+    assert '<details class="toc" open>' in post and "matchMedia" in post
+    policies = (dist / "policies" / "index.html").read_text(encoding="utf-8")
+    assert all(f'id="{a}"' in policies for a in ("independent-guides", "clinic-lists", "ad-cards", "sponsored", "affiliate", "money"))
+    assert 'id="booking-help"' in policies and "It is not registered yet" in policies       # 등록 전이라고 밝힌다
+    assert 'href="/policies/">Editorial &amp; advertising policy</a>' in post                 # 꼬리말
+    assert "https://skinbound.example/policies/" in (dist / "sitemap.xml").read_text(encoding="utf-8")
+    assert "/policies/" in (dist / "llms.txt").read_text(encoding="utf-8")
+
+
+def test_collapse_refs_keeps_one_number_per_run_of_same_source():
+    facts = [{"id": "F1", "url": "https://a"}, {"id": "F2", "url": "https://b"}, {"id": "F3", "url": "https://a"}]
+    c = site_mod.collapse_refs
+    assert c("A says x [F1]. It adds y [F1]. B says z [F2].", facts) == "A says x. It adds y [F1]. B says z [F2]."
+    assert c("A says x [F1]. Ask your clinic. It adds y [F1].", facts) == "A says x [F1]. Ask your clinic. It adds y [F1]."  # 출처 없는 문장이 끼면 그대로
+    assert c("Two facts [F1] [F3].", facts) == "Two facts [F3]."                                 # 같은 출처 번호가 나란히
+    assert c("| a [F1] | b [F1] |", facts) == "| a [F1] | b [F1] |"                              # 표는 칸마다
+    assert c("- one [F1]\n- two [F1]", facts) == "- one [F1]\n- two [F1]"                        # 줄(목록 항목)마다 남긴다
+    assert site_mod.short_answer({"created_at": "2026-11-21T00:00:00+00:00"})
+    assert not site_mod.short_answer({"created_at": "2026-11-20T23:00:00+00:00"})              # 직답 규칙 전 글은 상자 없이
+    assert not site_mod.short_answer({"created_at": "2026-12-01", "sponsor": {"id": "x"}})
 
 
 def test_site_sponsored_post_labels_and_tracked_link(sponsored, tmp_path, monkeypatch):
@@ -2154,6 +2177,61 @@ def test_clinics_page_alphabetical_filterable_without_ratings(env, monkeypatch):
     assert "/clinics/" not in site_mod.render_sitemap({**cfg, "clinic_contacts": False}, [])
     assert "## Clinic registry" in site_mod.render_llms_txt(cfg, [])
     assert "## Clinic registry" not in site_mod.render_llms_txt({**cfg, "clinic_contacts": False}, [])
+
+
+def test_clinic_doctor_counts_shown_only_when_switched_on(env, tmp_path, monkeypatch):
+    assert clinics_mod.doctor_counts({"mdeptSdrCnt": "1", "mdeptGdrCnt": "2"}) == {"doctors": 3, "specialists": 1}
+    assert clinics_mod.doctor_counts({"mdeptSdrCnt": 0, "mdeptGdrCnt": 0}) is None           # 0명은 값이 없는 것으로
+    assert clinics_mod.doctor_counts({"mdeptSdrCnt": "x"}) is None
+    assert site_mod.doctors_text({"doctors": 1, "specialists": 0}) == "1 doctor (0 specialists)"
+    _clinic_cache(tmp_path, [{"name": "가까운피부과의원", "type": "의원", "addr": "A", "district": "강남구 삼성동", "url": "",
+                              "lat": 0, "lng": 0, "distance_m": 80, "doctors": {"doctors": 2, "specialists": 1}}])
+    post = _travel_post(env)
+    cfg = {**common.load_yaml("site.yaml"), "domain": "", "clinic_contacts": False}
+    assert "2 doctors" not in site_mod.render_post({**cfg, "clinic_doctors": False}, post)
+    out = site_mod.render_post({**cfg, "clinic_doctors": True}, post)
+    assert "2 doctors (1 specialist) · 80 m" in out and "not only dermatology" in out
+    assert "board-certified" in site_mod.render_policies({**cfg, "clinic_doctors": True}, [])
+    assert "board-certified" not in site_mod.render_policies({**cfg, "clinic_doctors": False}, [])
+    alpha = {**_registered(), "doctors": {"doctors": 3, "specialists": 2}}
+    data = {**_public(alpha), "hira_as_of": "2026-12-23"}
+    on = site_mod.render_clinics_page({**cfg, "clinic_doctors": True}, data)
+    assert "3 doctors (2 specialists)" in on and "Doctor numbers as of 2026-12-23" in on
+    assert "3 doctors" not in site_mod.render_clinics_page({**cfg, "clinic_doctors": False}, data)
+    _clinic_cache(tmp_path, [])                                                             # 0곳 정류장은 내지 않는다
+    assert "near this route" not in site_mod.render_post(cfg, post)
+
+
+def test_clinic_refresh_keeps_old_list_when_new_one_collapses(env, monkeypatch):
+    monkeypatch.setenv("DATA_GO_KR_KEY", "k")
+    path = common.content_dir() / "clinics" / "coex.json"
+    old = [{"name": f"의원{i}", "addr": str(i), "distance_m": i} for i in range(10)]
+    common.save_json(path, {"attraction": "coex", "fetched_at": "2026-01-01T00:00:00+00:00", "radius_m": 700,
+                            "source": "HIRA", "clinics": old})
+    monkeypatch.setattr(clinics_mod, "fetch_near", lambda lat, lng, r: [])
+    with pytest.raises(clinics_mod.ClinicDataError, match="coex 10곳 → 0곳"):            # 2026-12-14: 0곳으로 덮어썼다
+        clinics_mod.refresh()
+    assert len(common.load_json(path)["clinics"]) == 10                                    # 지난 목록 그대로
+    monkeypatch.setattr(clinics_mod, "fetch_near", lambda lat, lng, r: old[:8])
+    clinics_mod.refresh(force=True)
+    assert len(common.load_json(path)["clinics"]) == 8                                     # 조금 줄어든 건 그대로 저장
+
+    class Resp:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def read(self):
+            return self.raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(clinics_mod.urllib.request, "urlopen", lambda *a, **k: Resp(b'{"resultCode": "22"}'))
+    with pytest.raises(clinics_mod.ClinicDataError, match="응답 형식"):                      # 한도 초과 응답을 0건으로 읽지 않는다
+        clinics_mod._get({})
 
 
 def test_contact_links_tracked_by_channel_type_only(env, monkeypatch):
@@ -3028,7 +3106,8 @@ def test_about_names_the_operator_and_never_claims_registration(site_env):
     assert "not a registered foreign-patient facilitator" in page and "registration no." not in page
     assert "planned for 2027" in page                                              # 계획이라고만 쓴다
     assert '"foundingDate": "2026-10"' in page and '"addressCountry": "KR"' in page and "legalName" not in page
-    assert "No post has been changed after publication so far." in page and "0 sponsored or partner posts" in page
+    assert "No post has been changed after publication so far." in page and 'href="/policies/"' in page
+    assert "0 sponsored or partner posts" in site_mod.render_policies(cfg, [])     # 수익 현황 숫자는 정책 페이지로 (2026-12-23)
     corp = {**cfg, "operator": {**cfg["operator"], "legal_name": "Skinbound Co., Ltd.", "representative": "Hong Gildong",
                                 "business_no": "123-45-67890"}}                    # 법인 설립 뒤 칸만 채운다
     page = site_mod.render_about(corp, [])
