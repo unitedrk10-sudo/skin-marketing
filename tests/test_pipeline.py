@@ -1138,6 +1138,19 @@ def test_neutral_draft_mentioning_sponsor_is_blocked(env, tmp_path):
     assert any("중립 글에 스폰서 병원 노출" in m for m in msgs)
 
 
+def test_neutral_draft_mentioning_related_business_is_blocked(env, tmp_path):
+    import yaml
+    (tmp_path / "sponsors.yaml").write_text(yaml.safe_dump(
+        {"related": [{"name_en": "Dew Form", "official_url": "https://www.dewform.example"}]}), encoding="utf-8")
+    msgs, _ = rules_for(script={"voice": "Dew formation on the skin is normal."})
+    assert not any("관련 업체" in m for m in msgs)  # 다른 낱말 속은 안 걸린다
+    msgs, _ = rules_for(script={"voice": "Many visitors buy Dew Form sunscreen."})
+    assert any("중립 글에 관련 업체 노출" in m for m in msgs)
+    draft = {"facts": [{"id": "F1", "text": "x", "url": "https://global.oliveyoung.com/product/detail?prdtNo=GA220012345",
+                        "source_title": "DEW FORM Sun Cream | OLIVE YOUNG Global"}], "shortform": script(), "blog": blog(None)}
+    assert any("[products] 중립 글에 관련 업체 노출" in f.message for f in review_mod.check_rules(draft)[0])
+
+
 def test_sponsored_approval_requires_current_clinic_confirmation(sponsored):
     draft_id = make_sponsored(sponsored)
     path = common.content_dir("drafts") / draft_id
