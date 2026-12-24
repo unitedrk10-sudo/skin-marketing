@@ -98,7 +98,7 @@
 | 12/10(목) 09:00 | W51 후보 — 주제 은행으로 요일마다 2개 |
 | 12/7(월) | 개편 화면 배포(매시 배포 크론) · 보톡스 글 |
 | 12/8(화) | 첫 Before you book 글 |
-| 12/21(월) | 2주 점검: 새 글 색인·노출, 정책 페이지 조회, Reddit 유입 |
+| 12/21(월) | ✅ 2주 점검(12/24 실행): 새 글 색인·노출, 정책 페이지 조회, Reddit 유입 — 아래 "2주 점검 결과" |
 | 1/4(월) | 4주 점검 → 칸 유지 여부 결정. 12/23 평가 안: Before you book 주 2편, Glowcation 은 12/24 운영자 결정으로 주 2편(수·목) = 행사 1 + 일반 여행 1 — 반영됨, 목요일 첫 글 12/31 (행사형 노출 0~1회, 일정형 13~60회였다: 1/4·2월 점검에서 행사형 글이 행사 뒤에도 읽히는지 본다) |
 
 **점검 지표** (목표치는 4주 데이터 뒤에 정한다 — 마케팅 프레임 결정 7번):
@@ -106,6 +106,32 @@
 - 정책 페이지 조회와 유입 경로
 - 첫 검색 클릭
 - AI "우리만 답할 질문" 인용 (0/5 → ?)
+
+**2주 점검 결과 (2026-12-24 실행 — 1/4 4주 점검의 기준선)**
+
+새 글 11편(12/7~12/23)은 모두 구글에 색인됐다(대부분 게시 당일 크롤). 노출은 게시일부터 12/24까지의 구글 숫자다(최근 2~3일 치는 덜 들어온 값).
+
+| 게시 | 유형 | 글 | 구글 노출 | 첫 노출 |
+|---|---|---|---|---|
+| 12/7 | 시술 | 보톡스 처음 (`botox-korea-first-timers-pain-time-first-days`) | 1 | 3일 뒤 |
+| 12/8 | Before you book | 간판·전문의 구별 (`korean-dermatologist-sign-clinic-name`) | 26 (평균 14.5위) | 다음 날 |
+| 12/9 | Glowcation 행사 | 명동 연말 외벽 (`botox-aftercare-myeongdong-holiday-facade`) | 0 | — |
+| 12/11 | 화장품 | 장벽 크림 (`olive-young-barrier-cream-rf-microneedling`) | 2 | 다음 날 |
+| 12/14 | 시술 | Re2O 스킨부스터 (`re2o-ecm-skin-booster-explained`) | 4 | 당일 |
+| 12/15 | Before you book | 견적 읽기 (`korea-skin-clinic-quote-shots-units-cc-sessions`) | 1 (3위) | 당일 |
+| 12/16 | Glowcation 행사 | 청계천 등불 (`cheonggyecheon-lantern-festival-after-vascular-laser`) | 2 | 4일 뒤 |
+| 12/18 | 화장품 | 여드름 패치 (`olive-young-blemish-patches-after-acne-extraction`) | 7 | 당일 |
+| 12/21 | 시술 | 마이크로보톡스 (`skin-botox-korea-microbotox-vs-regular-botox`) | 0 | — |
+| 12/22 | Before you book | 대리 시술 (`ghost-doctor-korea-who-performs-procedure`) | 0 | — |
+| 12/23 | Glowcation 행사 | 롯데 크리스마스 마켓 (`lotte-christmas-market-jamsil-after-dermal-fillers`) | 0 | — |
+
+- **사이트 전체:** 12/7~12/24 구글 노출 289(주 120 안팎, 개편 전과 비슷) 중 새 글이 43(간판 글 26). 검색 클릭은 12/7 이후 0, 누적 2(10/9 About, 12/4 보습제 글). Bing 은 새 글 노출 0(Bing 노출은 브랜드 검색어·Juvelook 글·홈뿐).
+- **Before you book 목표:** 간판·견적 글은 "1주 안 색인, 3주 안 노출" 달성, 대리 시술 글은 1/4 에 본다. 간판 글 검색어는 "피부과 영어로"·"dermatologist in korean".
+- **행사형 Glowcation:** 이번에도 0~2회(명동 글은 15일째 0).
+- **정책 페이지:** 12/23 배포 당일 구글 색인. 하루 반 동안 서버 요청 5(같은 기간 홈 26 · About 4), JS 집계 0 — 유입 경로는 1/4 에 본다.
+- **Reddit 유입:** 12/7 이후 0. 누적은 JS 표본 2번(11/9 싱가포르 · 11/10 한국, 둘 다 `/data/notes/where/`). 이 저장소의 Reddit 게시 기록은 0건(운영은 별도 세션).
+- **측정 한계:** 서버 기록의 유입 도메인(`clientRefererHost`)은 Cloudflare 무료 요금제에서 읽을 수 없다. 그래서 유입 경로는 Web Analytics JS 표본(10배 환산, 광고 차단기 사용자는 빠짐)으로만 본다. AI "우리만 답할 질문" 인용은 4주 점검에서 본다.
+- **재는 법:** 구글은 Search Console 검색 분석(page × date, 최근 값 포함)과 URL 검사, Bing 은 GetPageStats, 정책 페이지·Reddit 은 Web Analytics 의 `requestPath`·`refererHost` 와 서버 요청(`trend.page_requests`).
 
 ## 5. 결정 필요
 
