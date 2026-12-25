@@ -120,7 +120,9 @@ NEGATION = re.compile(r"\b(?:not|never|no|none|nothing|neither|nor|without|can't
 # 효과 보장 금지어 중 부정문이면 허용하는 것 (비교·최상급·전후 사진은 부정문이어도 차단)
 NEGATABLE = re.compile(r"guarantee|risk[- ]?free|painless|permanent|cure|miracle|100%", re.I)
 
-PRICE = re.compile(r"[$₩฿]|\b(?:USD|KRW|SGD|THB|CAD|won|dollars?)\b|\bprice|\bcost", re.I)
+# 실제 금액만 (2026-12-25) — "price"·"cost" 낱말에 걸던 때 글 끝 확인 표("Whether the price includes VAT")로 거의 모든 글이 사람에게 갔다
+_CUR = r"(?:USD|KRW|SGD|THB|CAD|EUR|GBP|JPY)"
+PRICE = re.compile(rf"[$₩฿€£¥]\s?\d|\b{_CUR}\s?\d|\d\s?(?:만\s?)?(?:원|won\b(?!['’])|dollars?\b|{_CUR}\b)", re.I)
 
 
 def _rank_targets() -> re.Pattern:

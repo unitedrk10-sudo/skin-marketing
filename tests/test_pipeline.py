@@ -540,6 +540,20 @@ def test_price_flags_human_review():
     assert "가격 포함" in human
 
 
+@pytest.mark.parametrize("text,flagged", [
+    ("Prices run 300,000 won per session.", True),
+    ("About 30만원 in Seoul.", True),
+    ("Around USD 200.", True),
+    ("Roughly 150 SGD.", True),
+    ("| Whether the price includes VAT | Ask the clinic |", False),
+    ("Ask what it costs and get the full cost in writing.", False),
+    ("It won't hurt much, and 2 sessions are common.", False),
+])
+def test_price_needs_an_amount(text, flagged):
+    from importlib import import_module
+    assert bool(import_module("pipeline.02b_auto_review").PRICE.search(text)) is flagged
+
+
 @pytest.mark.parametrize("url,flagged", [
     ("https://www.glowclinic.co.kr/blog/rejuran", True),
     ("https://abplasticsurgerykorea.com/ab-blog/rejuran", True),
