@@ -16,7 +16,9 @@
 # claude_cli 단계에서 model 을 따로 적지 않으면 이 모델로 실행한다 (claude -p --model).
 # 2026-11-18: Claude Code 기본 모델이 사용량 크레딧이 필요한 모델(Fable 5.2)로 바뀌어 07:14 부터 claude -p 가 전부 실패했다
 #   ("requires usage credits") → 구독 안에서 되는 모델로 고정. 바꿀 때는 python -m pipeline.llm check 로 확인.
-claude_cli_model: opus
+# 2026-12-25 운영자 요청: opus 별칭은 Opus 5.5 로 돌아서 Opus 5.6 으로 고정 (작성·자동 수정·주제 교차 검증·그림 검사).
+#   교차 검수·출처 대조는 그대로 Gemini — 쓴 회사와 다른 모델 (테스트로 강제).
+claude_cli_model: claude-opus-5-6
 
 stages:
   topics:          # 01 주간 주제 조사
